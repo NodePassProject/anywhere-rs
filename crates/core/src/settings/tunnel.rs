@@ -1,0 +1,294 @@
+use std::collections::BTreeMap;
+use std::net::IpAddr;
+
+use serde::{Deserialize, Serialize};
+
+use super::snapshot::migrate;
+use crate::models::ProxyConfiguration;
+use crate::networking::dns::{DnsHosts, DnsUpstream, normalized_host};
+use crate::networking::protocols::tls::CertificatePolicy;
+use crate::utilities::uuid::Uuid;
+
+pub(super) const DEFAULT_UDP: &str = "1.1.1.1";
+pub(super) const DEFAULT_DOH: &str = "https://cloudflare-dns.com/dns-query";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProxyMode {
+    StrictGlobal,
+    Global,
+    #[default]
+    Routed,
+    Direct,
+    StrictDirect,
+}
+
+impl ProxyMode {
+    pub const fn follows_routing_rules(self) -> bool {
+        matches!(self, Self::Routed)
+    }
+
+    pub const fn applies_purify(self) -> bool {
+        !matches!(self, Self::StrictGlobal | Self::StrictDirect)
+    }
+
+    pub const fn sends_directly(self) -> bool {
+        matches!(self, Self::Direct | Self::StrictDirect)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PowerMode {
+    #[default]
+    Blaze,
+    Breeze,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QuicPolicy {
+    #[default]
+    Automatic,
+    Blocked,
+    Unblocked,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DnsMode {
+    #[default]
+    Default,
+    #[serde(alias = "plain")]
+    Udp,
+    Doh,
+    Dot,
+}
+
+impl DnsMode {
+    pub fn upstream(self, udp_server: &str, doh_url: &str) -> DnsUpstream {
+        match self {
+            Self::Default => DnsUpstream::System,
+            Self::Udp => DnsUpstream::parse_udp(udp_server)
+                .unwrap_or_else(|| DnsUpstream::Udp(([1, 1, 1, 1], 53).into())),
+            Self::Doh => DnsUpstream::parse_doh(doh_url)
+                .unwrap_or_else(|| DnsUpstream::Doh(DEFAULT_DOH.into())),
+            Self::Dot => DnsUpstream::parse_dot(udp_server).unwrap_or_else(|| DnsUpstream::Dot {
+                host: DEFAULT_UDP.into(),
+                port: 853,
+            }),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FallbackDnsMode {
+    #[default]
+    Default,
+    #[serde(alias = "plain")]
+    Udp,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct HostMapping {
+    pub host: String,
+    pub address: String,
+}
+
+impl HostMapping {
+    pub fn normalized(&self) -> Option<(String, IpAddr)> {
+        let address = self.address.trim();
+        let bare = address
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(address);
+        Some((normalized_host(&self.host)?, bare.parse().ok()?))
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct NetworkContext {
+    #[serde(rename = "isWiFi")]
+    pub is_wifi: bool,
+    pub is_cellular: bool,
+    pub is_behind_gateway: bool,
+    pub ssid: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TunnelSettings {
+    pub allow_insecure: bool,
+    #[serde(rename = "trustedCertificateSHA256s")]
+    pub trusted_certificate_sha256s: Vec<String>,
+    #[serde(rename = "fallbackDNSMode")]
+    pub fallback_dns_mode: FallbackDnsMode,
+    #[serde(rename = "fallbackDNSServer")]
+    pub fallback_dns_server: String,
+    pub tunnel_included_routes: Vec<String>,
+    pub tunnel_excluded_routes: Vec<String>,
+    pub proxy_server_addresses: Vec<String>,
+    pub bypass_country_code: String,
+    pub quic_policy: QuicPolicy,
+    #[serde(rename = "blockUDP")]
+    pub block_udp: bool,
+    #[serde(rename = "blockWebRTC")]
+    pub block_webrtc: bool,
+    #[serde(rename = "preventDNSLeak")]
+    pub prevent_dns_leak: bool,
+    pub synthetic_address_excluded_domain_suffixes: Vec<String>,
+    pub proxy_mode: ProxyMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cellular_proxy_mode: Option<ProxyMode>,
+    pub ssid_proxy_modes: BTreeMap<String, ProxyMode>,
+    pub gateway_detection_enabled: bool,
+    #[serde(rename = "proxyDNSMode")]
+    pub proxy_dns_mode: DnsMode,
+    #[serde(rename = "proxyDNSUDPServer", alias = "proxyDNSPlainServer")]
+    pub proxy_dns_udp_server: String,
+    #[serde(rename = "proxyDNSDoHURL")]
+    pub proxy_dns_doh_url: String,
+    #[serde(rename = "echDNSMode")]
+    pub ech_dns_mode: DnsMode,
+    #[serde(rename = "echDNSUDPServer", alias = "echDNSPlainServer")]
+    pub ech_dns_udp_server: String,
+    #[serde(rename = "echDNSDoHURL")]
+    pub ech_dns_doh_url: String,
+    #[serde(rename = "localRequestDNSMode")]
+    pub local_request_dns_mode: DnsMode,
+    #[serde(
+        rename = "localRequestDNSUDPServer",
+        alias = "localRequestDNSPlainServer"
+    )]
+    pub local_request_dns_udp_server: String,
+    #[serde(rename = "localRequestDNSDoHURL")]
+    pub local_request_dns_doh_url: String,
+    pub host_mappings: Vec<HostMapping>,
+    pub power_mode: PowerMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legacy_default_target_id: Option<Uuid>,
+}
+
+impl Default for TunnelSettings {
+    fn default() -> Self {
+        Self {
+            allow_insecure: false,
+            trusted_certificate_sha256s: Vec::new(),
+            fallback_dns_mode: FallbackDnsMode::Default,
+            fallback_dns_server: DEFAULT_UDP.into(),
+            tunnel_included_routes: Vec::new(),
+            tunnel_excluded_routes: Vec::new(),
+            proxy_server_addresses: Vec::new(),
+            bypass_country_code: String::new(),
+            quic_policy: QuicPolicy::Blocked,
+            block_udp: false,
+            block_webrtc: true,
+            prevent_dns_leak: false,
+            synthetic_address_excluded_domain_suffixes: Vec::new(),
+            proxy_mode: ProxyMode::Routed,
+            cellular_proxy_mode: None,
+            ssid_proxy_modes: BTreeMap::new(),
+            gateway_detection_enabled: false,
+            proxy_dns_mode: DnsMode::Default,
+            proxy_dns_udp_server: DEFAULT_UDP.into(),
+            proxy_dns_doh_url: DEFAULT_DOH.into(),
+            ech_dns_mode: DnsMode::Default,
+            ech_dns_udp_server: DEFAULT_UDP.into(),
+            ech_dns_doh_url: DEFAULT_DOH.into(),
+            local_request_dns_mode: DnsMode::Default,
+            local_request_dns_udp_server: DEFAULT_UDP.into(),
+            local_request_dns_doh_url: DEFAULT_DOH.into(),
+            host_mappings: Vec::new(),
+            power_mode: PowerMode::Blaze,
+            legacy_default_target_id: None,
+        }
+    }
+}
+
+impl TunnelSettings {
+    pub fn from_json(json: &str) -> serde_json::Result<Self> {
+        let mut values = serde_json::from_str(json)?;
+        migrate(&mut values)?;
+        serde_json::from_value(serde_json::Value::Object(values))
+    }
+
+    pub fn effective_proxy_mode(&self, network: &NetworkContext) -> ProxyMode {
+        if self.gateway_detection_enabled && network.is_behind_gateway {
+            return ProxyMode::StrictDirect;
+        }
+        if network.is_wifi
+            && let Some(mode) = network
+                .ssid
+                .as_ref()
+                .and_then(|ssid| self.ssid_proxy_modes.get(ssid))
+        {
+            return *mode;
+        }
+        if network.is_cellular
+            && let Some(mode) = self.cellular_proxy_mode
+        {
+            return mode;
+        }
+        self.proxy_mode
+    }
+
+    pub fn proxy_dns_upstream(&self) -> DnsUpstream {
+        self.proxy_dns_mode
+            .upstream(&self.proxy_dns_udp_server, &self.proxy_dns_doh_url)
+    }
+
+    pub fn ech_dns_upstream(&self) -> DnsUpstream {
+        self.ech_dns_mode
+            .upstream(&self.ech_dns_udp_server, &self.ech_dns_doh_url)
+    }
+
+    pub fn local_request_dns_upstream(&self) -> DnsUpstream {
+        self.local_request_dns_mode.upstream(
+            &self.local_request_dns_udp_server,
+            &self.local_request_dns_doh_url,
+        )
+    }
+
+    pub fn fallback_dns_upstream(&self) -> DnsUpstream {
+        match self.fallback_dns_mode {
+            FallbackDnsMode::Default => DnsUpstream::System,
+            FallbackDnsMode::Udp => DnsMode::Udp.upstream(&self.fallback_dns_server, DEFAULT_DOH),
+        }
+    }
+
+    pub fn dns_forwarding_server(&self) -> IpAddr {
+        match self.fallback_dns_upstream() {
+            DnsUpstream::Udp(address) if address.is_ipv4() => address.ip(),
+            _ => IpAddr::from([1, 1, 1, 1]),
+        }
+    }
+
+    pub fn dns_hosts(&self) -> DnsHosts {
+        self.host_mappings
+            .iter()
+            .filter_map(HostMapping::normalized)
+            .collect()
+    }
+
+    pub fn apply_certificate_policy(&self, policy: &CertificatePolicy) {
+        policy.apply(
+            self.allow_insecure,
+            self.trusted_certificate_sha256s.clone(),
+        );
+    }
+
+    pub fn apply_global_allow_insecure(
+        &self,
+        configuration: ProxyConfiguration,
+    ) -> ProxyConfiguration {
+        if !self.allow_insecure {
+            return configuration;
+        }
+        configuration.map_tls_configurations(&|mut tls| {
+            tls.allow_insecure = true;
+            tls
+        })
+    }
+}

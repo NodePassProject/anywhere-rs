@@ -1,0 +1,17 @@
+[package]
+name = "anywhere-ip"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "A user-space TCP/IP stack for TUN devices"
+readme = "README.md"
+keywords = ["tun", "tcp", "ip", "netstack", "vpn"]
+categories = ["network-programming"]
+
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+rustix = { version = "1", features = ["event", "thread", "time"] }
+
+[lints]
+workspace = true

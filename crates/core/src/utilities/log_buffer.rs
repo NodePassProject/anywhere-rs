@@ -1,0 +1,147 @@
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime};
+
+use super::log_scope::LogScope;
+use super::traced_error::{Error, Frame};
+
+const RETENTION: Duration = Duration::from_secs(300);
+const MAX_ENTRIES: usize = 200;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LogLevel {
+    Info,
+    Warning,
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogEntry {
+    pub timestamp: SystemTime,
+    pub level: LogLevel,
+    pub scope: LogScope,
+    pub subject: Option<String>,
+    pub message: String,
+    pub cause: Option<String>,
+    pub layer: Option<LogScope>,
+    pub trace: Vec<Frame>,
+    pub request: Option<u64>,
+}
+
+impl LogEntry {
+    pub fn new(level: LogLevel, scope: LogScope, message: impl Into<String>) -> Self {
+        Self {
+            timestamp: SystemTime::now(),
+            level,
+            scope,
+            subject: None,
+            message: message.into(),
+            cause: None,
+            layer: None,
+            trace: Vec::new(),
+            request: None,
+        }
+    }
+
+    pub fn failure(
+        scope: LogScope,
+        message: impl Into<String>,
+        subject: Option<String>,
+        error: &Error,
+        request: Option<u64>,
+    ) -> Option<Self> {
+        let root = error.root();
+        root.is_logged().then(|| Self {
+            subject,
+            cause: Some(root.concise_description()),
+            layer: Some(root.scope()),
+            trace: error.frames().to_vec(),
+            request,
+            ..Self::new(LogLevel::Error, scope, message)
+        })
+    }
+
+    pub fn headline(&self) -> &str {
+        self.cause.as_deref().unwrap_or(&self.message)
+    }
+
+    pub fn report(&self) -> String {
+        let Some(cause) = &self.cause else {
+            let text = Frame {
+                layer: LogScope::new(""),
+                operation: self.message.clone(),
+                subject: self.subject.clone(),
+            }
+            .description();
+            return format!("{}: {text}", self.scope.raw_value());
+        };
+        let origin = Frame {
+            layer: self.scope.clone(),
+            operation: self.message.clone(),
+            subject: self.subject.clone(),
+        };
+        let root = match &self.layer {
+            Some(layer) => format!("{}: {cause}", layer.raw_value()),
+            None => cause.clone(),
+        };
+        std::iter::once(root)
+            .chain(
+                self.trace
+                    .iter()
+                    .chain(std::iter::once(&origin))
+                    .map(|frame| format!("    at {}", frame.description())),
+            )
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn repeats(&self, other: &Self) -> bool {
+        self.level == other.level
+            && self.scope == other.scope
+            && self.subject == other.subject
+            && self.message == other.message
+            && self.cause == other.cause
+            && self.layer == other.layer
+            && self.trace == other.trace
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct LogBuffer(Arc<Mutex<VecDeque<LogEntry>>>);
+
+impl LogBuffer {
+    fn lock(&self) -> MutexGuard<'_, VecDeque<LogEntry>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn append(&self, entry: LogEntry) {
+        let mut entries = self.lock();
+        if let Some(index) = entries.iter().rposition(|logged| logged.repeats(&entry)) {
+            entries.remove(index);
+        }
+        entries.push_back(entry);
+        compact(&mut entries);
+    }
+
+    pub fn entries(&self) -> Vec<LogEntry> {
+        let mut entries = self.lock();
+        compact(&mut entries);
+        entries.iter().cloned().collect()
+    }
+
+    pub fn clear(&self) {
+        self.lock().clear();
+    }
+}
+
+fn compact(entries: &mut VecDeque<LogEntry>) {
+    let now = SystemTime::now();
+    entries.retain(|entry| {
+        now.duration_since(entry.timestamp)
+            .is_ok_and(|age| age <= RETENTION)
+            || entry.timestamp > now
+    });
+    while entries.len() > MAX_ENTRIES {
+        entries.pop_front();
+    }
+}

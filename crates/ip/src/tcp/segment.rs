@@ -1,0 +1,190 @@
+use std::sync::Arc;
+
+use super::template::{Fields, PacketTemplate};
+use crate::{
+    checksum,
+    packet::{OutboundPacket, allocate},
+    wire::{
+        ipv6,
+        tcp::{self, Flags},
+    },
+};
+
+pub(crate) const HEADROOM: usize = ipv6::HEADER_LEN + tcp::HEADER_LEN;
+
+#[derive(Debug)]
+pub(crate) struct Segment {
+    pub(crate) sequence: u32,
+    pub(crate) flags: Flags,
+    buffer: Option<Arc<[u8]>>,
+    len: usize,
+    payload_sum: u16,
+}
+
+impl Segment {
+    pub(crate) fn control(sequence: u32, flags: Flags) -> Self {
+        Self {
+            sequence,
+            flags,
+            buffer: None,
+            len: 0,
+            payload_sum: 0,
+        }
+    }
+
+    pub(crate) fn with_payload(
+        sequence: u32,
+        flags: Flags,
+        payload: &[u8],
+        capacity: usize,
+    ) -> Self {
+        let mut buffer = buffer(capacity.max(payload.len()));
+        if let Some(bytes) = Arc::get_mut(&mut buffer) {
+            bytes[HEADROOM..HEADROOM + payload.len()].copy_from_slice(payload);
+        }
+        Self::filled(buffer, payload.len()).at(sequence, flags)
+    }
+
+    pub(crate) fn filled(buffer: Arc<[u8]>, len: usize) -> Self {
+        let payload_sum = checksum::sum(&buffer[HEADROOM..HEADROOM + len]);
+        Self {
+            sequence: 0,
+            flags: Flags::NONE,
+            buffer: Some(buffer),
+            len,
+            payload_sum,
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    pub(crate) fn sequence_len(&self) -> u32 {
+        self.len as u32 + u32::from(self.flags.intersects(Flags::SYN | Flags::FIN))
+    }
+
+    pub(crate) fn end(&self) -> u32 {
+        self.sequence.wrapping_add(self.sequence_len())
+    }
+
+    pub(crate) fn spare(&self) -> usize {
+        self.buffer
+            .as_ref()
+            .map_or(0, |buffer| buffer.len() - HEADROOM - self.len)
+    }
+
+    pub(crate) fn payload(&self) -> &[u8] {
+        self.buffer
+            .as_ref()
+            .map(|buffer| &buffer[HEADROOM..HEADROOM + self.len])
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn append(&mut self, payload: &[u8]) {
+        let start = HEADROOM + self.len;
+        let Some(bytes) = self.unique() else {
+            return;
+        };
+        bytes[start..start + payload.len()].copy_from_slice(payload);
+        if self.len.is_multiple_of(2) {
+            self.payload_sum =
+                checksum::fold(u64::from(self.payload_sum) + u64::from(checksum::sum(payload)));
+            self.len += payload.len();
+        } else {
+            self.resize(self.len + payload.len());
+        }
+    }
+
+    pub(crate) fn split_off(&mut self, at: usize) -> Self {
+        let mut flags = Flags::NONE;
+        for flag in [Flags::PSH, Flags::FIN] {
+            if self.flags.contains(flag) {
+                self.flags.remove(flag);
+                flags.insert(flag);
+            }
+        }
+        let remainder = &self.payload()[at..];
+        let tail = Self::with_payload(
+            self.sequence.wrapping_add(at as u32),
+            flags,
+            remainder,
+            remainder.len(),
+        );
+        self.resize(at);
+        tail
+    }
+
+    pub(crate) fn drop_prefix(&mut self, count: usize) {
+        let remaining = self.len.saturating_sub(count);
+        self.sequence = self.sequence.wrapping_add(count as u32);
+        if remaining > 0
+            && count > 0
+            && let Some(buffer) = self.buffer.as_mut()
+        {
+            let source = HEADROOM + count..HEADROOM + count + remaining;
+            match Arc::get_mut(buffer) {
+                Some(bytes) => bytes.copy_within(source, HEADROOM),
+                None => {
+                    let mut copy = allocate(buffer.len());
+                    if let Some(bytes) = Arc::get_mut(&mut copy) {
+                        bytes[HEADROOM..HEADROOM + remaining].copy_from_slice(&buffer[source]);
+                    }
+                    *buffer = copy;
+                }
+            }
+        }
+        self.resize(remaining);
+    }
+
+    pub(crate) fn packet(
+        &mut self,
+        template: &PacketTemplate,
+        fields: &Fields<'_>,
+    ) -> OutboundPacket {
+        let (len, payload_sum) = (self.len, self.payload_sum);
+        let Some(buffer) = self.buffer.as_mut() else {
+            return template.control(fields);
+        };
+        make_unique(buffer, len);
+        let offset = HEADROOM - tcp::HEADER_LEN - template.header_len();
+        let total = HEADROOM - offset + len;
+        if let Some(bytes) = Arc::get_mut(buffer) {
+            template.encode(&mut bytes[offset..offset + total], fields, len, payload_sum);
+        }
+        OutboundPacket::from_buffer(Arc::clone(buffer), offset, total)
+    }
+
+    fn at(mut self, sequence: u32, flags: Flags) -> Self {
+        self.sequence = sequence;
+        self.flags = flags;
+        self
+    }
+
+    fn resize(&mut self, len: usize) {
+        self.len = len;
+        self.payload_sum = checksum::sum(self.payload());
+    }
+
+    fn unique(&mut self) -> Option<&mut [u8]> {
+        let len = self.len;
+        let buffer = self.buffer.as_mut()?;
+        make_unique(buffer, len);
+        Arc::get_mut(buffer)
+    }
+}
+
+pub(crate) fn buffer(capacity: usize) -> Arc<[u8]> {
+    allocate(HEADROOM + capacity)
+}
+
+fn make_unique(buffer: &mut Arc<[u8]>, len: usize) {
+    if Arc::get_mut(buffer).is_some() {
+        return;
+    }
+    let mut copy = allocate(buffer.len());
+    if let Some(bytes) = Arc::get_mut(&mut copy) {
+        bytes[HEADROOM..HEADROOM + len].copy_from_slice(&buffer[HEADROOM..HEADROOM + len]);
+    }
+    *buffer = copy;
+}

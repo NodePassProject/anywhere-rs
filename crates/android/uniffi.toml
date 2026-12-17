@@ -1,0 +1,4 @@
+[bindings.kotlin]
+package_name = "com.argsment.anywhere.kit"
+cdylib_name = "anywhere_android"
+android = true

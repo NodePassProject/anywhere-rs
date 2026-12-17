@@ -1,0 +1,18 @@
+[package]
+name = "anywhere-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Anywhere tunnel packet processing and flow forwarding"
+
+[dependencies]
+anywhere-core.workspace = true
+anywhere-ip.workspace = true
+anywhere-quic.workspace = true
+bytes = "1"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+
+[lints]
+workspace = true

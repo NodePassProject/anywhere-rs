@@ -1,0 +1,18 @@
+[package]
+name = "anywhere-bindgen"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "UniFFI Kotlin binding generator for anywhere-android"
+
+[[bin]]
+name = "anywhere-bindgen"
+path = "src/main.rs"
+
+[dependencies]
+uniffi = { version = "0.33", default-features = false, features = ["cli", "cargo-metadata"] }
+
+[lints]
+workspace = true

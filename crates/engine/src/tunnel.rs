@@ -1,0 +1,391 @@
+use std::io;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
+use std::thread;
+
+use anywhere_core::LogScope;
+use anywhere_core::networking::dns::SyntheticAddressPool;
+use anywhere_core::networking::protocols::core::ProxyClient;
+use anywhere_core::networking::transport::{
+    ConnectionMetrics, Dialer, TrafficLedger, abandon_stranded,
+};
+use anywhere_core::utilities::log_buffer::{LogBuffer, LogEntry, LogLevel};
+use anywhere_ip::{Handler, InboundDatagram, PendingConnection, Stack, Verdict};
+use tokio::runtime::Handle;
+use tokio::sync::{Semaphore, mpsc, oneshot};
+use tokio::task::{self, JoinHandle, JoinSet};
+
+use crate::journal::{FlowReport, now};
+use crate::output::Output;
+use crate::relay::{PRESSURE_LOG_INTERVAL, Relay, Throttle};
+use crate::udp::{Datagram, UdpPlane};
+use crate::{Flow, OutboundPacket, PacketReceiver, ThroughputTest, TunnelConfig, TunnelStats};
+
+#[derive(Debug)]
+pub struct Tunnel {
+    dialer: Dialer,
+    output: Arc<Output>,
+    run: Option<Run>,
+    synthetic: Option<SyntheticAddressPool>,
+}
+
+impl Tunnel {
+    pub fn start(dialer: Dialer, config: TunnelConfig) -> io::Result<(Self, PacketReceiver)> {
+        let output = Output::new(config.output_capacity);
+        let mut tunnel = Self {
+            dialer,
+            output: output.clone(),
+            run: None,
+            synthetic: None,
+        };
+        let config = tunnel.adopt_synthetic_pool(config);
+        output.journal.configure(config.flow_log_capacity);
+        output
+            .metrics
+            .set_default_server(config.router.default_proxy_id());
+        tunnel.run = Some(Run::start(tunnel.dialer.clone(), config, output.clone())?);
+        Ok((tunnel, PacketReceiver(output)))
+    }
+
+    fn adopt_synthetic_pool(&mut self, mut config: TunnelConfig) -> TunnelConfig {
+        if let Some(dns) = &config.dns {
+            match &self.synthetic {
+                Some(pool) => {
+                    if let Some(adopted) = dns.with_synthetic_pool(pool.clone()) {
+                        config.dns = Some(adopted);
+                    }
+                }
+                None => self.synthetic = dns.pool().cloned(),
+            }
+        }
+        config
+    }
+
+    pub fn input(&self, packet: &[u8]) {
+        if let Some(run) = &self.run {
+            run.stack.input(packet);
+        }
+    }
+
+    pub fn input_batch<'a>(&self, packets: impl IntoIterator<Item = &'a [u8]>) {
+        if let Some(run) = &self.run {
+            run.stack.input_batch(packets);
+        }
+    }
+
+    pub fn stats(&self) -> TunnelStats {
+        self.output.stats.snapshot(
+            self.run
+                .as_ref()
+                .map_or(0, |run| run.stack.active_connection_count()),
+            self.output.backlog(),
+        )
+    }
+
+    pub fn reset_stats(&self) {
+        self.output.stats.reset();
+    }
+
+    pub fn active_flows(&self) -> Vec<FlowReport> {
+        self.output.journal.active()
+    }
+
+    pub fn traffic_ledger(&self) -> &TrafficLedger {
+        &self.output.traffic
+    }
+
+    pub fn connection_metrics(&self) -> &ConnectionMetrics {
+        &self.output.metrics
+    }
+
+    pub fn logs(&self) -> &LogBuffer {
+        &self.output.logs
+    }
+
+    pub fn throughput_test(&self) -> &ThroughputTest {
+        &self.output.throughput_test
+    }
+
+    pub fn recent_flows(&self) -> Vec<FlowReport> {
+        self.output.journal.recent()
+    }
+
+    pub fn trim_memory(&self, critical: bool) -> usize {
+        if let Some(run) = &self.run {
+            run.client.close_sessions();
+        }
+        self.output.journal.trim(critical)
+    }
+
+    pub async fn path_changed(&mut self) -> io::Result<()> {
+        if self.run.is_none() {
+            return Err(closed());
+        }
+        let stranded = task::spawn_blocking(abandon_stranded)
+            .await
+            .map_err(io::Error::other)?;
+        if stranded > 0 {
+            self.output.logs.append(LogEntry::new(
+                LogLevel::Info,
+                LogScope::TRANSPORT,
+                format!(
+                    "Network path changed, resetting {stranded} connections left on the old path"
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    pub async fn switch(&mut self, config: TunnelConfig) -> io::Result<()> {
+        self.reconfigure(self.dialer.clone(), config).await
+    }
+
+    pub fn update(&mut self, config: TunnelConfig) -> io::Result<()> {
+        if self.run.is_none() {
+            return Err(closed());
+        }
+        let config = self.adopt_synthetic_pool(config);
+        let run = self.run.as_mut().ok_or_else(closed)?;
+        let config = TunnelConfig {
+            stack: run.config.stack.clone(),
+            udp_buffer_budget: run.config.udp_buffer_budget,
+            output_capacity: run.config.output_capacity,
+            ..config
+        };
+        self.output.journal.configure(config.flow_log_capacity);
+        self.output
+            .metrics
+            .set_default_server(config.router.default_proxy_id());
+        log_unresolved(&self.output, &config);
+        run.relay.replace_config(config.clone());
+        run.config = config;
+        Ok(())
+    }
+
+    pub async fn reconfigure(&mut self, dialer: Dialer, config: TunnelConfig) -> io::Result<()> {
+        if self.run.is_none() {
+            return Err(closed());
+        }
+        let config = self.adopt_synthetic_pool(config);
+        let run = self.run.as_mut().ok_or_else(closed)?;
+        let capacity = config.output_capacity;
+        let output = self.output.next();
+        let replacement = Run::start(dialer.clone(), config, output.clone())?;
+        output.reset(capacity);
+        output
+            .metrics
+            .set_default_server(replacement.config.router.default_proxy_id());
+        output
+            .journal
+            .configure(replacement.config.flow_log_capacity);
+        self.output = output;
+        self.dialer = dialer;
+        let previous = std::mem::replace(run, replacement);
+        previous.stop().await;
+        Ok(())
+    }
+
+    pub async fn shutdown(&mut self) {
+        self.output.close();
+        if let Some(run) = self.run.take() {
+            run.stop().await;
+        }
+        if let Some(pool) = self.synthetic.take() {
+            pool.reset();
+        }
+    }
+}
+
+fn closed() -> io::Error {
+    io::Error::new(io::ErrorKind::BrokenPipe, "tunnel is closed")
+}
+
+impl Drop for Tunnel {
+    fn drop(&mut self) {
+        self.output.close();
+    }
+}
+
+#[derive(Debug)]
+struct Run {
+    config: TunnelConfig,
+    relay: Arc<Relay>,
+    client: ProxyClient,
+    stack: Arc<Stack>,
+    timer: Option<thread::JoinHandle<()>>,
+    worker: Option<JoinHandle<()>>,
+    stop: Option<oneshot::Sender<()>>,
+}
+
+impl Run {
+    fn start(dialer: Dialer, config: TunnelConfig, output: Arc<Output>) -> io::Result<Self> {
+        let runtime = Handle::try_current().map_err(io::Error::other)?;
+        if config.output_capacity == 0 || config.udp_buffer_budget > Semaphore::MAX_PERMITS {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid tunnel capacity",
+            ));
+        }
+        let (tcp, accepts) = mpsc::channel(config.stack.max_connections.clamp(1, 1024));
+        let (udp, datagrams) = mpsc::channel(256);
+        let relay = Arc::new(Relay::new(dialer, config.clone(), output.clone()));
+        log_unresolved(&output, &config);
+        let ingress = Ingress {
+            relay: relay.clone(),
+            budget: Arc::new(Semaphore::new(config.udp_buffer_budget)),
+            budget_warning: Throttle::default(),
+            tcp,
+            udp,
+        };
+        let stack = Arc::new(Stack::with_clock(config.stack.clone(), ingress, now));
+        let timer_stack = stack.clone();
+        let timer = thread::Builder::new()
+            .name("anywhere-ip".into())
+            .spawn(move || timer_stack.run_timer())?;
+        let (stop, stopped) = oneshot::channel();
+        let client = relay.client.clone();
+        let worker = runtime.spawn(dispatch(relay.clone(), accepts, datagrams, stopped));
+        Ok(Self {
+            config,
+            relay,
+            client,
+            stack,
+            timer: Some(timer),
+            worker: Some(worker),
+            stop: Some(stop),
+        })
+    }
+
+    fn cancel(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+            self.stack.shutdown();
+        }
+    }
+
+    async fn stop(mut self) {
+        self.cancel();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.await;
+        }
+        if let Some(timer) = self.timer.take() {
+            let _ = task::spawn_blocking(move || timer.join()).await;
+        }
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+struct Ingress {
+    relay: Arc<Relay>,
+    budget: Arc<Semaphore>,
+    budget_warning: Throttle,
+    tcp: mpsc::Sender<PendingConnection>,
+    udp: mpsc::Sender<Vec<Datagram>>,
+}
+
+impl Handler for Ingress {
+    fn filter(&self, source: SocketAddr, destination: SocketAddr) -> Verdict {
+        self.relay.admit_syn(source, destination)
+    }
+
+    fn output(&self, packets: Vec<OutboundPacket>) {
+        self.relay.output.push(packets);
+    }
+
+    fn accept(&self, connection: PendingConnection) {
+        if self.tcp.try_send(connection).is_err() {
+            self.relay.output.stats.failed.fetch_add(1, Relaxed);
+        }
+    }
+
+    fn datagrams(&self, batch: Vec<InboundDatagram>) {
+        let output = &self.relay.output;
+        let count = batch.len();
+        let Ok(slot) = self.udp.try_reserve() else {
+            output.stats.dropped_udp.fetch_add(count as u64, Relaxed);
+            return;
+        };
+        let admitted: Vec<_> = batch
+            .into_iter()
+            .filter_map(|datagram| Datagram::new(datagram, &self.budget))
+            .collect();
+        let dropped = count - admitted.len();
+        if dropped > 0 {
+            output.stats.dropped_udp.fetch_add(dropped as u64, Relaxed);
+            if self.budget_warning.note(PRESSURE_LOG_INTERVAL) {
+                self.relay.log(LogEntry::new(
+                    LogLevel::Warning,
+                    LogScope::UDP,
+                    "Uplink buffer full",
+                ));
+            }
+        }
+        if !admitted.is_empty() {
+            slot.send(admitted);
+        }
+    }
+}
+
+fn log_unresolved(output: &Output, config: &TunnelConfig) {
+    for name in config.router.unresolved_rule_sets() {
+        let mut entry = LogEntry::new(LogLevel::Warning, LogScope::ROUTING, "Proxy not found");
+        entry.subject = Some(name);
+        output.logs.append(entry);
+    }
+}
+
+async fn dispatch(
+    relay: Arc<Relay>,
+    mut accepts: mpsc::Receiver<PendingConnection>,
+    mut datagrams: mpsc::Receiver<Vec<Datagram>>,
+    mut stopped: oneshot::Receiver<()>,
+) {
+    let mut tcp = JoinSet::new();
+    let mut flows = JoinSet::<Flow>::new();
+    let mut udp = UdpPlane::new(relay.clone());
+    let max_connections = relay.config().stack.max_connections.max(1);
+    loop {
+        tokio::select! {
+            _ = &mut stopped => break,
+            () = relay.revalidate.notified() => udp.revalidate(),
+            Some(connection) = accepts.recv(), if tcp.len() < max_connections => {
+                if let Some((stream, target)) = relay.accept(connection) {
+                    let relay = relay.clone();
+                    tcp.spawn(async move {
+                        relay.tcp(stream, target).await;
+                    });
+                }
+            }
+            Some(batch) = datagrams.recv() => {
+                for datagram in batch {
+                    udp.accept(datagram, &mut flows);
+                }
+            }
+            Some(result) = tcp.join_next(), if !tcp.is_empty() => {
+                if result.is_err() {
+                    relay.output.stats.failed.fetch_add(1, Relaxed);
+                }
+            }
+            Some(result) = flows.join_next_with_id(), if !flows.is_empty() => {
+                match result {
+                    Ok((id, key)) => udp.remove(key, id),
+                    Err(error) => {
+                        udp.remove_failed(error.id());
+                        if !error.is_cancelled() {
+                            relay.output.stats.failed.fetch_add(1, Relaxed);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    tokio::join!(tcp.shutdown(), flows.shutdown());
+    relay.client.close_sessions();
+    relay.output.stats.udp_flows.store(0, Relaxed);
+}
