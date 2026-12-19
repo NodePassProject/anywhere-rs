@@ -90,7 +90,7 @@ impl Files {
 }
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 4)]
-async fn main() -> io::Result<()> {
+pub(super) async fn main() -> io::Result<()> {
     let Some(files) = Files::parse()? else {
         println!("{USAGE}");
         return Ok(());

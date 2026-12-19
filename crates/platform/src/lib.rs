@@ -1,8 +1,11 @@
+#[cfg(unix)]
 mod device;
+mod port;
 mod profile;
 
 use std::collections::VecDeque;
 use std::io;
+#[cfg(unix)]
 use std::os::fd::{BorrowedFd, OwnedFd};
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,16 +13,19 @@ use std::time::Duration;
 use anywhere_core::networking::transport::{ConnectionMetrics, Dialer, TrafficLedger};
 use anywhere_core::utilities::log_buffer::LogBuffer;
 use anywhere_engine::{
-    FlowReport, PacketReceiver, ThroughputTest, Tunnel, TunnelConfig, TunnelStats,
+    FlowReport, OutboundPacket, PacketReceiver, ThroughputTest, Tunnel, TunnelConfig, TunnelStats,
 };
+#[cfg(unix)]
 use tokio::io::unix::AsyncFd;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep_until};
 
+pub use port::PacketPort;
 pub use profile::{ResolverHandle, TunnelProfile};
 
 const RESTART_INTERVAL: Duration = Duration::from_secs(2);
+const BATCH: usize = 32;
 
 type Reply<T> = oneshot::Sender<io::Result<T>>;
 type Completion = Option<Result<(), Arc<io::Error>>>;
@@ -27,7 +33,7 @@ type Completion = Option<Result<(), Arc<io::Error>>>;
 enum Command {
     Switch(Option<Dialer>, Box<TunnelConfig>, Reply<()>),
     Update(Box<TunnelConfig>, Reply<()>),
-    Adopt(OwnedFd, Reply<()>),
+    Adopt(Link, Reply<()>),
     PathChanged(Reply<()>),
     Stats(Reply<TunnelStats>),
     ResetStats(Reply<()>),
@@ -47,10 +53,92 @@ pub struct TunDevice {
     throughput_test: ThroughputTest,
 }
 
+enum Link {
+    #[cfg(unix)]
+    Fd(OwnedFd),
+    Port(Arc<dyn PacketPort>),
+}
+
+impl Link {
+    fn register(self) -> io::Result<(Reader, Writer)> {
+        match self {
+            #[cfg(unix)]
+            Self::Fd(fd) => {
+                let fd = Arc::new(device::register(fd)?);
+                Ok((
+                    Reader::Fd(fd.clone(), device::Ingress::new()),
+                    Writer::Fd(fd),
+                ))
+            }
+            Self::Port(port) => {
+                let (reader, writer) = port::register(port)?;
+                Ok((Reader::Port(reader), Writer::Port(writer)))
+            }
+        }
+    }
+}
+
+enum Reader {
+    #[cfg(unix)]
+    Fd(Arc<AsyncFd<OwnedFd>>, device::Ingress),
+    Port(port::Reader),
+}
+
+impl Reader {
+    fn reads(&self, link: &Link) -> bool {
+        matches!((self, link), (Self::Port(reader), Link::Port(port)) if reader.reads(port))
+    }
+
+    async fn receive(&mut self, tunnel: &Tunnel) -> io::Result<()> {
+        match self {
+            #[cfg(unix)]
+            Self::Fd(fd, ingress) => ingress.read_batch(fd.readable().await?, tunnel),
+            Self::Port(reader) => reader.receive(tunnel).await,
+        }
+    }
+
+    async fn close(self) {
+        match self {
+            #[cfg(unix)]
+            Self::Fd(..) => {}
+            Self::Port(reader) => reader.close().await,
+        }
+    }
+}
+
+enum Writer {
+    #[cfg(unix)]
+    Fd(Arc<AsyncFd<OwnedFd>>),
+    Port(port::Writer),
+}
+
+impl Writer {
+    async fn send(&self, pending: &mut VecDeque<OutboundPacket>) -> io::Result<()> {
+        match self {
+            #[cfg(unix)]
+            Self::Fd(fd) => device::write_batch(fd.writable().await?, pending),
+            Self::Port(writer) => writer.send(pending).await,
+        }
+    }
+}
+
 impl TunDevice {
+    #[cfg(unix)]
     pub fn start(fd: OwnedFd, dialer: Dialer, config: TunnelConfig) -> io::Result<Self> {
+        Self::launch(Link::Fd(fd), dialer, config)
+    }
+
+    pub fn start_port(
+        port: Arc<dyn PacketPort>,
+        dialer: Dialer,
+        config: TunnelConfig,
+    ) -> io::Result<Self> {
+        Self::launch(Link::Port(port), dialer, config)
+    }
+
+    fn launch(link: Link, dialer: Dialer, config: TunnelConfig) -> io::Result<Self> {
         let runtime = Handle::try_current().map_err(io::Error::other)?;
-        let device = device::register(fd)?;
+        let (mut reader, mut writer) = link.register()?;
         let (mut tunnel, output) = Tunnel::start(dialer, config)?;
         let metrics = tunnel.connection_metrics().clone();
         let traffic = tunnel.traffic_ledger().clone();
@@ -60,7 +148,17 @@ impl TunDevice {
         let (cancel, cancelled) = watch::channel(false);
         let (done, completion) = watch::channel(None);
         runtime.spawn(async move {
-            let result = run(device, &mut tunnel, output, receiver, cancelled).await;
+            let result = run(
+                &mut reader,
+                &mut writer,
+                &mut tunnel,
+                output,
+                receiver,
+                cancelled,
+            )
+            .await;
+            drop(writer);
+            reader.close().await;
             tunnel.shutdown().await;
             done.send_replace(Some(result.map_err(Arc::new)));
         });
@@ -75,6 +173,7 @@ impl TunDevice {
         })
     }
 
+    #[cfg(unix)]
     pub fn start_borrowed(
         fd: BorrowedFd<'_>,
         dialer: Dialer,
@@ -136,8 +235,15 @@ impl TunDevice {
             .await
     }
 
+    #[cfg(unix)]
     pub async fn adopt(&self, fd: OwnedFd) -> io::Result<()> {
-        self.request(|reply| Command::Adopt(fd, reply)).await
+        self.request(|reply| Command::Adopt(Link::Fd(fd), reply))
+            .await
+    }
+
+    pub async fn adopt_port(&self, port: Arc<dyn PacketPort>) -> io::Result<()> {
+        self.request(|reply| Command::Adopt(Link::Port(port), reply))
+            .await
     }
 
     pub async fn path_changed(&self) -> io::Result<()> {
@@ -197,13 +303,13 @@ async fn restart(
 }
 
 async fn run(
-    mut fd: AsyncFd<OwnedFd>,
+    reader: &mut Reader,
+    writer: &mut Writer,
     tunnel: &mut Tunnel,
     mut output: PacketReceiver,
     mut commands: mpsc::Receiver<Command>,
     mut cancel: watch::Receiver<bool>,
 ) -> io::Result<()> {
-    let mut input = device::Ingress::new();
     let mut pending = VecDeque::new();
     let mut replacement = None;
     let mut restarted: Option<Instant> = None;
@@ -211,7 +317,7 @@ async fn run(
     let mut due = Instant::now();
     while !*cancel.borrow() {
         if let Some(adopted) = replacement.take() {
-            fd = adopted;
+            (*reader, *writer) = adopted;
         }
         tokio::select! {
             _ = cancel.changed() => break,
@@ -247,10 +353,14 @@ async fn run(
                     };
                     let _ = reply.send(result);
                 }
-                Some(Command::Adopt(adopted, reply)) => {
-                    let result = device::register(adopted).map(|registered| {
-                        replacement = Some(registered);
-                    });
+                Some(Command::Adopt(link, reply)) => {
+                    let result = if reader.reads(&link) {
+                        Ok(())
+                    } else {
+                        link.register().map(|registered| {
+                            replacement = Some(registered);
+                        })
+                    };
                     let _ = reply.send(result);
                 }
                 Some(Command::PathChanged(reply)) => {
@@ -266,12 +376,12 @@ async fn run(
                 Some(Command::Trim(critical, reply)) => { let _ = reply.send(Ok(tunnel.trim_memory(critical))); }
                 None => break,
             },
-            ready = fd.readable() => input.read_batch(ready?, tunnel)?,
-            packets = output.recv_batch(device::BATCH), if pending.is_empty() => {
+            result = reader.receive(tunnel) => result?,
+            packets = output.recv_batch(BATCH), if pending.is_empty() => {
                 if packets.is_empty() { break; }
                 pending = packets.into();
             }
-            ready = fd.writable(), if !pending.is_empty() => device::write_batch(ready?, &mut pending)?,
+            result = writer.send(&mut pending), if !pending.is_empty() => result?,
         }
     }
     Ok(())

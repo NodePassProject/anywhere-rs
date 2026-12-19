@@ -8,7 +8,8 @@ use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::io::{read, write};
 use tokio::io::unix::{AsyncFd, AsyncFdReadyGuard};
 
-pub(super) const BATCH: usize = 32;
+use super::BATCH;
+
 const MAX_PACKET: usize = u16::MAX as usize + 40;
 const BUFFER_SIZE: usize = MAX_PACKET + (BATCH - 1) * 2048;
 

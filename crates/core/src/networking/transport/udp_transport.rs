@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::os::fd::AsFd;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use bytes::Bytes;
+use rustix::fd::AsFd;
 use rustix::io::Errno;
 use socket2::{Domain, Protocol, SockRef, Socket, Type};
 use tokio::net::UdpSocket;
@@ -272,6 +272,16 @@ impl UdpTransport {
     }
 }
 
+#[cfg(unix)]
+fn share_port(socket: &Socket) -> io::Result<()> {
+    socket.set_reuse_port(true)
+}
+
+#[cfg(not(unix))]
+fn share_port(_: &Socket) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 fn open(
     dialer: &Dialer,
     peer: SocketAddr,
@@ -282,7 +292,7 @@ fn open(
         IpAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
     };
     let socket = Socket::new(Domain::for_address(peer), Type::DGRAM, Some(Protocol::UDP))?;
-    dialer.protect(socket.as_fd())?;
+    dialer.protect(socket.as_fd(), peer.ip())?;
     socket.set_nonblocking(true)?;
     let mut ports = source.map(|source| source.0.lock().unwrap_or_else(PoisonError::into_inner));
     let shared = ports.as_mut().and_then(|ports| {
@@ -292,7 +302,7 @@ fn open(
             .retain(|_, socket| socket.strong_count() != 0);
         if bindings.peers.contains_key(&peer)
             || (peer.is_ipv6() && socket.set_only_v6(true).is_err())
-            || socket.set_reuse_port(true).is_err()
+            || share_port(&socket).is_err()
         {
             return None;
         }
