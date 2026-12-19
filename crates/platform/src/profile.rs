@@ -1,6 +1,5 @@
 use std::io;
 use std::net::IpAddr;
-use std::os::fd::BorrowedFd;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use anywhere_core::models::ProxyConfiguration;
@@ -9,6 +8,7 @@ use anywhere_core::networking::routing::{RoutingPayload, RoutingVersion};
 use anywhere_core::networking::transport::{BoxFuture, DialResolution, Dialer, Platform};
 use anywhere_core::settings::{NetworkContext, TunnelSettings};
 use anywhere_engine::{Route, TunnelConfig};
+use rustix::fd::BorrowedFd;
 
 pub struct TunnelProfile {
     pub proxy: Option<ProxyConfiguration>,
