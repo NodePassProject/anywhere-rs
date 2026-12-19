@@ -19,6 +19,7 @@ struct Loop {
     outbound: Mutex<Vec<Vec<u8>>>,
     sent: Condvar,
     closed: AtomicBool,
+    broken: AtomicBool,
 }
 
 impl Loop {
@@ -54,6 +55,12 @@ impl PacketPort for Loop {
     }
 
     fn try_send(&self, packet: &[u8]) -> io::Result<()> {
+        if self.broken.load(Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "port gone",
+            ));
+        }
         self.outbound.lock().unwrap().push(packet.to_vec());
         self.sent.notify_all();
         Ok(())
@@ -184,4 +191,46 @@ async fn adopting_the_current_port_keeps_it_open() {
     let udp = &reply[usize::from(reply[0] & 0x0f) * 4..];
     assert_eq!(u16::from_be_bytes([udp[8], udp[9]]), 0x4321);
     device.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adopting_another_port_moves_the_tunnel_to_it() {
+    let profile = TunnelProfile::from_json(None, "", "", &[]).unwrap();
+    let first = Arc::new(Loop::default());
+    let device = TunDevice::start_port(first.clone(), Dialer::system(), profile.config()).unwrap();
+    let second = Arc::new(Loop::default());
+
+    device.adopt_port(second.clone()).await.unwrap();
+    let reply = resolve(&second, 0x5678).await;
+
+    let udp = &reply[usize::from(reply[0] & 0x0f) * 4..];
+    assert_eq!(u16::from_be_bytes([udp[8], udp[9]]), 0x5678);
+    assert!(first.closed.load(Ordering::Acquire));
+    assert!(first.outbound.lock().unwrap().is_empty());
+    device.shutdown().await.unwrap();
+    assert!(second.closed.load(Ordering::Acquire));
+    assert_eq!(Arc::strong_count(&second), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_port_that_cannot_send_stops_the_device_with_its_error() {
+    let profile = TunnelProfile::from_json(None, "", "", &[]).unwrap();
+    let port = Arc::new(Loop::default());
+    port.broken.store(true, Ordering::Release);
+    let device = TunDevice::start_port(port.clone(), Dialer::system(), profile.config()).unwrap();
+
+    port.push(udp_packet(
+        CLIENT,
+        RESOLVER_ADDRESS,
+        (CLIENT_PORT, 53),
+        &dns_query(0x0bad, "example.com"),
+    ));
+    let error = tokio::time::timeout(Duration::from_secs(5), device.wait())
+        .await
+        .expect("the device stopped")
+        .unwrap_err();
+
+    assert_eq!(error.kind(), io::ErrorKind::ConnectionAborted);
+    assert!(port.closed.load(Ordering::Acquire));
+    assert_eq!(Arc::strong_count(&port), 1);
 }

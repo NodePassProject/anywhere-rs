@@ -256,7 +256,7 @@ impl TcpTransport {
         }
         let cap = buffer.len().min(MAX_RECEIVE_LEN);
         let count = self
-            .read_with(|stream| {
+            .read_with(|stream, _| {
                 let count = stream.try_read(&mut buffer[..cap])?;
                 if count == cap {
                     super::note_backlog();
@@ -294,14 +294,47 @@ impl TcpTransport {
         }
     }
 
-    pub async fn receive_at_most(&self, limit: usize) -> Result<Option<Bytes>> {
-        let cap = limit.clamp(1, MAX_RECEIVE_LEN);
-        self.read_with(|stream| read_chunk(stream, cap)).await
+    /// Writes all of `data`, as `send` does, without taking ownership of it.
+    pub async fn send_slice(&self, data: &[u8]) -> Result<()> {
+        let _turn = self.send_turn.lock().await;
+        let stream = self.active()?;
+        let mut remaining = data;
+        while !remaining.is_empty() {
+            match stream.try_write(remaining) {
+                Ok(0) => {
+                    return Err(
+                        self.fail(TransportOperation::Send, &io::ErrorKind::WriteZero.into())
+                    );
+                }
+                Ok(count) => remaining = &remaining[count..],
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    tokio::select! {
+                        biased;
+                        () = self.cancellation.cancelled() => return Err(self.latched()),
+                        ready = stream.writable() => {
+                            ready.map_err(|error| self.fail(TransportOperation::Send, &error))?;
+                        }
+                    }
+                }
+                Err(error) => return Err(self.fail(TransportOperation::Send, &error)),
+            }
+        }
+        Ok(())
     }
 
+    pub async fn receive_at_most(&self, limit: usize) -> Result<Option<Bytes>> {
+        let cap = limit.clamp(1, MAX_RECEIVE_LEN);
+        self.read_with(|stream, measured| read_chunk(stream, cap, measured))
+            .await
+    }
+
+    /// Runs `read` once the socket has data. Its second argument is the
+    /// `FIONREAD` count measured just before, when still current, so that it
+    /// need not ask again.
     async fn read_with<T>(
         &self,
-        mut read: impl FnMut(&TcpStream) -> io::Result<(usize, T)>,
+        mut read: impl FnMut(&TcpStream, Option<usize>) -> io::Result<(usize, T)>,
     ) -> Result<Option<T>> {
         let mut reader = self.reader.lock().await;
         if self.lock().reached_end {
@@ -311,6 +344,7 @@ impl TcpTransport {
         let mut deferred = false;
         let now = Instant::now();
         let available = rustix::io::ioctl_fionread(&*stream).map_or(0, |count| count as usize);
+        let mut measured = (available > 0).then_some(available);
         if !(available >= DENSE_READ || (available > 0 && !reader.bursting(now)))
             && let Some(delay) = reader.deferral(now, || self.handshake_rtt)
         {
@@ -320,9 +354,10 @@ impl TcpTransport {
                 () = coalescing_delay(delay) => {}
             }
             deferred = true;
+            measured = None;
         }
         loop {
-            match read(&stream) {
+            match read(&stream, measured.take()) {
                 Ok((0, _)) => {
                     self.lock().reached_end = true;
                     return Ok(None);
@@ -388,8 +423,9 @@ fn burst_timer(delay: Duration) -> io::Result<tokio::io::unix::AsyncFd<std::os::
     AsyncFd::with_interest(timer, Interest::READABLE)
 }
 
-fn available_bytes(stream: &TcpStream) -> io::Result<(usize, usize)> {
-    let available = rustix::io::ioctl_fionread(stream).map_or(0, |count| count as usize);
+fn available_bytes(stream: &TcpStream, measured: Option<usize>) -> io::Result<(usize, usize)> {
+    let available = measured
+        .unwrap_or_else(|| rustix::io::ioctl_fionread(stream).map_or(0, |count| count as usize));
     if available > 0 {
         return Ok((available, available));
     }
@@ -400,8 +436,15 @@ fn available_bytes(stream: &TcpStream) -> io::Result<(usize, usize)> {
     Ok((count, count))
 }
 
-fn read_chunk(stream: &TcpStream, cap: usize) -> io::Result<(usize, Bytes)> {
-    let available = rustix::io::ioctl_fionread(stream).unwrap_or(16 * 1024);
+fn read_chunk(
+    stream: &TcpStream,
+    cap: usize,
+    measured: Option<usize>,
+) -> io::Result<(usize, Bytes)> {
+    let available = measured.map_or_else(
+        || rustix::io::ioctl_fionread(stream).unwrap_or(16 * 1024),
+        |measured| measured as u64,
+    );
     let capacity = available.min(cap as u64) as usize;
     if capacity == 0 {
         let mut probe = [0; 256];
@@ -555,31 +598,7 @@ impl ByteTransport for TcpTransport {
     }
 
     async fn send(&self, data: Bytes) -> Result<()> {
-        let _turn = self.send_turn.lock().await;
-        let stream = self.active()?;
-        let mut remaining = &data[..];
-        while !remaining.is_empty() {
-            match stream.try_write(remaining) {
-                Ok(0) => {
-                    return Err(
-                        self.fail(TransportOperation::Send, &io::ErrorKind::WriteZero.into())
-                    );
-                }
-                Ok(count) => remaining = &remaining[count..],
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    tokio::select! {
-                        biased;
-                        () = self.cancellation.cancelled() => return Err(self.latched()),
-                        ready = stream.writable() => {
-                            ready.map_err(|error| self.fail(TransportOperation::Send, &error))?;
-                        }
-                    }
-                }
-                Err(error) => return Err(self.fail(TransportOperation::Send, &error)),
-            }
-        }
-        Ok(())
+        self.send_slice(&data).await
     }
 
     async fn receive(&self) -> Result<Option<Bytes>> {

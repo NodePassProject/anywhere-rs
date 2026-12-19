@@ -19,6 +19,7 @@ use anywhere_engine::{
 use tokio::io::unix::AsyncFd;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep_until};
 
 pub use port::PacketPort;
@@ -138,7 +139,7 @@ impl TunDevice {
 
     fn launch(link: Link, dialer: Dialer, config: TunnelConfig) -> io::Result<Self> {
         let runtime = Handle::try_current().map_err(io::Error::other)?;
-        let (mut reader, mut writer) = link.register()?;
+        let (mut reader, writer) = link.register()?;
         let (mut tunnel, output) = Tunnel::start(dialer, config)?;
         let metrics = tunnel.connection_metrics().clone();
         let traffic = tunnel.traffic_ledger().clone();
@@ -150,14 +151,13 @@ impl TunDevice {
         runtime.spawn(async move {
             let result = run(
                 &mut reader,
-                &mut writer,
+                writer,
                 &mut tunnel,
                 output,
                 receiver,
                 cancelled,
             )
             .await;
-            drop(writer);
             reader.close().await;
             tunnel.shutdown().await;
             done.send_replace(Some(result.map_err(Arc::new)));
@@ -304,27 +304,87 @@ async fn restart(
 
 async fn run(
     reader: &mut Reader,
-    writer: &mut Writer,
+    writer: Writer,
     tunnel: &mut Tunnel,
+    output: PacketReceiver,
+    commands: mpsc::Receiver<Command>,
+    cancel: watch::Receiver<bool>,
+) -> io::Result<()> {
+    // A TUN write also runs the receiving side of the host's network stack, so
+    // writing from the loop that reads the device would serialize both
+    // directions of every flow on one thread: a task of its own writes instead.
+    let (egress, orders) = mpsc::unbounded_channel();
+    let mut transmitter = tokio::spawn(transmit(writer, output, orders));
+    let result = receive(reader, tunnel, &egress, &mut transmitter, commands, cancel).await;
+    // Once finished, the task has dropped the writer, and `receive` may have
+    // taken its result already: waiting for it again would panic.
+    if !transmitter.is_finished() {
+        transmitter.abort();
+        let _ = transmitter.await;
+    }
+    result
+}
+
+/// What the reading loop tells the transmit task.
+enum Egress {
+    /// Write to an adopted device from now on. The reader it replaces comes
+    /// along, so that its device stays open until nothing is written to it.
+    Adopt(Writer, Reader),
+    /// A restart drops the packets taken from the tunnel but not written yet.
+    Discard,
+}
+
+async fn transmit(
+    mut writer: Writer,
     mut output: PacketReceiver,
+    mut orders: mpsc::UnboundedReceiver<Egress>,
+) -> io::Result<()> {
+    let mut pending = VecDeque::new();
+    loop {
+        tokio::select! {
+            order = orders.recv() => match order {
+                Some(Egress::Adopt(adopted, retired)) => {
+                    writer = adopted;
+                    drop(retired);
+                }
+                Some(Egress::Discard) => pending.clear(),
+                None => return Ok(()),
+            },
+            packets = output.recv_batch(BATCH), if pending.is_empty() => {
+                if packets.is_empty() { return Ok(()); }
+                pending = packets.into();
+            }
+            result = writer.send(&mut pending), if !pending.is_empty() => result?,
+        }
+    }
+}
+
+async fn receive(
+    reader: &mut Reader,
+    tunnel: &mut Tunnel,
+    egress: &mpsc::UnboundedSender<Egress>,
+    transmitter: &mut JoinHandle<io::Result<()>>,
     mut commands: mpsc::Receiver<Command>,
     mut cancel: watch::Receiver<bool>,
 ) -> io::Result<()> {
-    let mut pending = VecDeque::new();
     let mut replacement = None;
     let mut restarted: Option<Instant> = None;
     let mut deferred: Option<(Option<Dialer>, Box<TunnelConfig>)> = None;
     let mut due = Instant::now();
     while !*cancel.borrow() {
-        if let Some(adopted) = replacement.take() {
-            (*reader, *writer) = adopted;
+        if let Some((adopted, writer)) = replacement.take() {
+            let retired = std::mem::replace(reader, adopted);
+            let _ = egress.send(Egress::Adopt(writer, retired));
         }
         tokio::select! {
             _ = cancel.changed() => break,
+            finished = &mut *transmitter => {
+                return finished.unwrap_or_else(|error| Err(io::Error::other(error)));
+            }
             () = sleep_until(due), if deferred.is_some() => {
                 if let Some((dialer, config)) = deferred.take() {
                     restarted = Some(Instant::now());
-                    if restart(tunnel, dialer, config).await.is_ok() { pending.clear(); }
+                    if restart(tunnel, dialer, config).await.is_ok() { let _ = egress.send(Egress::Discard); }
                 }
             }
             command = commands.recv() => match command {
@@ -339,7 +399,7 @@ async fn run(
                         deferred = None;
                         restarted = Some(Instant::now());
                         let result = restart(tunnel, dialer, config).await;
-                        if result.is_ok() { pending.clear(); }
+                        if result.is_ok() { let _ = egress.send(Egress::Discard); }
                         let _ = reply.send(result);
                     }
                 }
@@ -377,11 +437,6 @@ async fn run(
                 None => break,
             },
             result = reader.receive(tunnel) => result?,
-            packets = output.recv_batch(BATCH), if pending.is_empty() => {
-                if packets.is_empty() { break; }
-                pending = packets.into();
-            }
-            result = writer.send(&mut pending), if !pending.is_empty() => result?,
         }
     }
     Ok(())

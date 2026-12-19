@@ -14,7 +14,7 @@ use super::{
     segment::Segment,
     sequence::{before, earliest},
     stream::PendingConnection,
-    tuning::{RECEIVE_SEAL_DELAY, SYN_RECEIVED_TIMEOUT, TIME_WAIT_TIMEOUT},
+    tuning::{RECEIVE_SEAL_DELAY, SPARE_LIFETIME, SYN_RECEIVED_TIMEOUT, TIME_WAIT_TIMEOUT},
 };
 use crate::{
     clock::TickClock, decode::InboundSegment, error::ConnectionError, handler::Verdict,
@@ -213,6 +213,11 @@ impl Connection {
                 state.core.received.seal();
                 state.wake_reader();
             }
+            if let Some(since) = state.core.received.spare_since()
+                && ticks.wrapping_sub(since) >= SPARE_LIFETIME
+            {
+                state.core.received.release_spare();
+            }
             match state.core.state() {
                 TcpState::Closed => {}
                 TcpState::TimeWait => {
@@ -297,11 +302,19 @@ impl Connection {
         if count == 0 {
             return false;
         }
+        self.update(|state| state.consume(count))
+    }
+
+    pub(crate) fn consume_chunk(self: &Arc<Self>, chunk: Vec<u8>) -> bool {
+        if chunk.is_empty() {
+            return false;
+        }
         self.update(|state| {
-            let consumed = count.min(state.delivered);
-            state.delivered -= consumed;
-            let waited = state.core.consume(consumed);
-            state.core.output();
+            let waited = state.consume(chunk.len());
+            if !state.ended {
+                let ticks = state.core.ticks();
+                state.core.received.recycle(chunk, ticks);
+            }
             waited
         })
     }
@@ -515,6 +528,14 @@ impl Connection {
 }
 
 impl State {
+    fn consume(&mut self, count: usize) -> bool {
+        let consumed = count.min(self.delivered);
+        self.delivered -= consumed;
+        let waited = self.core.consume(consumed);
+        self.core.output();
+        waited
+    }
+
     fn is_writable(&self) -> bool {
         !self.ended && !self.send_finished
     }
@@ -531,6 +552,9 @@ impl State {
         }
         if let Some(since) = self.core.received.unsealed_since() {
             deadline = earliest(deadline, TickClock::align(since, RECEIVE_SEAL_DELAY));
+        }
+        if let Some(since) = self.core.received.spare_since() {
+            deadline = earliest(deadline, TickClock::align(since, SPARE_LIFETIME));
         }
         let now = self.core.ticks();
         deadline.map(|deadline| {

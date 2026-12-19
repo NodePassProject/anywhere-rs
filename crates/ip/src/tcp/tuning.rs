@@ -14,6 +14,7 @@ pub(crate) const TIME_WAIT_TIMEOUT: u32 = 10;
 pub(crate) const RECEIVE_CHUNK_SIZE: usize = 64 * 1024;
 pub(crate) const MIN_RECEIVE_CHUNK_SIZE: usize = 16 * 1024;
 pub(crate) const RECEIVE_SEAL_DELAY: u32 = 1;
+pub(crate) const SPARE_LIFETIME: u32 = 2;
 pub(crate) const COARSE_TIMER_THRESHOLD: u32 = 10;
 pub(crate) const COARSE_TIMER_GRANULARITY: u32 = 5;
 pub(crate) const RESET_WINDOW: u16 = 730;

@@ -833,11 +833,20 @@ impl Relay {
                     }
                 };
                 let len = data.len();
-                if let Err(error) = remote.send(data.into()).await {
+                // A direct socket copies the chunk, so the stream can receive into
+                // it again; a proxy keeps what it is given.
+                let (sent, spent) = match &remote {
+                    Connection::Tcp(socket) => (socket.send_slice(&data).await, Some(data)),
+                    _ => (remote.send(data.into()).await, None),
+                };
+                if let Err(error) = sent {
                     self.report_failure(LogScope::TCP, "Send failed", &endpoint, &error, meter);
                     return false;
                 }
-                stream.consume(len);
+                match spent {
+                    Some(chunk) => stream.consume_chunk(chunk),
+                    None => stream.consume(len),
+                };
                 self.output.stats.uploaded.fetch_add(len as u64, Relaxed);
                 meter.upload(len);
             }

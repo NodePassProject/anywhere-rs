@@ -69,6 +69,7 @@ provided the packets of one connection stay on one thread.
 | --- | --- |
 | `receive()` / `poll_receive` | Next chunk of received bytes, `None` after the peer's FIN |
 | `consume(n)` | Reopens the receive window by `n` bytes; call it once received data has been forwarded. Returns `true` when the peer had filled the window and was waiting for this call |
+| `consume_chunk(chunk)` | `consume(chunk.len())` for a chunk returned by `receive()`, handing its allocation back so that bulk data is received into it again instead of into fresh memory |
 | `send(data)` | Completes once all of the data has been taken into the send buffer |
 | `poll_send` / `try_send(data)` | Takes as much as fits and returns the count; `try_send` returns `0` when full |
 | `send_with(limit, fill)` / `poll_send_with` | Waits for room, then lets `fill` write up to `limit` bytes straight into segment buffers (`IoSliceMut`s), e.g. with a vectored read from the remote socket |
