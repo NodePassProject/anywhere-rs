@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
@@ -7,6 +7,7 @@ const SIGNAL_INTERVAL: Duration = Duration::from_millis(5);
 type Hook = Arc<dyn Fn() + Send + Sync>;
 
 static HOOK: RwLock<Option<Hook>> = RwLock::new(None);
+static INSTALLED: AtomicBool = AtomicBool::new(false);
 static SIGNALLED_AT: AtomicU64 = AtomicU64::new(0);
 
 fn elapsed_nanos() -> u64 {
@@ -16,7 +17,9 @@ fn elapsed_nanos() -> u64 {
 }
 
 pub fn set_backlog_hook(hook: Option<Hook>) {
-    *HOOK.write().unwrap_or_else(PoisonError::into_inner) = hook;
+    let mut installed = HOOK.write().unwrap_or_else(PoisonError::into_inner);
+    INSTALLED.store(hook.is_some(), Relaxed);
+    *installed = hook;
 }
 
 fn claim(signalled_at: &AtomicU64, now: u64) -> bool {
@@ -31,7 +34,9 @@ fn claim(signalled_at: &AtomicU64, now: u64) -> bool {
 }
 
 pub fn note_backlog() {
-    if !claim(&SIGNALLED_AT, elapsed_nanos()) {
+    // Called for every full batch read from a busy device or socket: without a
+    // hook there is nothing to signal, so skip reading the clock.
+    if !INSTALLED.load(Relaxed) || !claim(&SIGNALLED_AT, elapsed_nanos()) {
         return;
     }
     let hook = HOOK.read().unwrap_or_else(PoisonError::into_inner).clone();
