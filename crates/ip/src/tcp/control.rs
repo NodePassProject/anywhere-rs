@@ -270,14 +270,21 @@ impl ControlBlock {
         self.received.unread_len() + delivered
     }
 
-    pub(crate) fn fillable(&self) -> usize {
+    fn fillable(&self) -> usize {
         if !self.attached || !self.accepts_data() {
             return 0;
         }
         let free_segments = self
             .send_queue_limit()
             .saturating_sub(self.send_queue_len());
-        (self.send_buffer as usize).min(free_segments * self.send_segment_size())
+        (self.send_buffer as usize)
+            .min(free_segments * self.send_segment_size())
+            .min(self.window_room())
+    }
+
+    pub(crate) fn satisfies(&self, demand: usize) -> bool {
+        let capacity = self.measure_capacity(demand);
+        capacity.bytes >= capacity.threshold
     }
 
     pub(crate) fn send_capacity(&mut self, demand: usize) -> SendCapacity {
@@ -1135,7 +1142,9 @@ impl ControlBlock {
 
     fn measure_capacity(&self, demand: usize) -> SendCapacity {
         let segment_size = self.send_segment_size();
-        let ceiling = (self.send_buffer_limit as usize).min(self.send_queue_limit() * segment_size);
+        let ceiling = (self.send_buffer_limit as usize)
+            .min(self.send_queue_limit() * segment_size)
+            .min(self.send_window as usize + segment_size);
         SendCapacity {
             bytes: self.fillable(),
             segment_size,
@@ -1154,6 +1163,19 @@ impl ControlBlock {
             .saturating_sub(self.send_queue_len());
         len.min(self.send_buffer as usize)
             .min(free_segments * segment_size + tail_room)
+            .min(self.window_room())
+    }
+
+    fn window_room(&self) -> usize {
+        let edge = self
+            .acknowledged
+            .wrapping_add(self.send_window)
+            .wrapping_add(self.send_segment_size() as u32);
+        if before(self.send_buffered, edge) {
+            edge.wrapping_sub(self.send_buffered) as usize
+        } else {
+            0
+        }
     }
 
     fn enqueue_bytes(&mut self, bytes: &[u8]) -> bool {

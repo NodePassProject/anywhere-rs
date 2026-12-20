@@ -1,7 +1,9 @@
 use std::collections::{HashMap, HashSet};
+use std::future::poll_fn;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
+use std::task::Poll;
 use std::time::Duration;
 
 use anywhere_core::models::{Outbound, ProxyConfiguration, ProxyEndpointCommand};
@@ -37,6 +39,7 @@ const REJECTED_IP_LIMIT: usize = 4096;
 pub(crate) const PRESSURE_LOG_INTERVAL: Duration = Duration::from_secs(5);
 const TLS_ALERT: [u8; 7] = [0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x31];
 const DOWNLOAD_FILL_LIMIT: usize = 128 * 1024;
+const MIN_SEGMENT: usize = 536;
 
 pub(crate) enum Action {
     Route(Decision),
@@ -895,14 +898,27 @@ impl Relay {
                 };
                 let mut remaining = &data[..];
                 while !remaining.is_empty() {
-                    let room = self.output.room().await;
-                    let size = remaining.len().min(room.saturating_mul(536));
-                    if size == 0 {
+                    if self.output.room().await == 0 {
                         return false;
                     }
-                    if let Err(error) = stream.send(&remaining[..size]).await {
-                        self.stack_failed(error, &endpoint, meter);
-                        return false;
+                    let sent = poll_fn(|context| {
+                        let claim = self.output.claim(remaining.len().div_ceil(MIN_SEGMENT));
+                        if claim.slots() == 0 {
+                            return Poll::Ready(Ok(0));
+                        }
+                        let size = remaining.len().min(claim.slots() * MIN_SEGMENT);
+                        stream.poll_send(context, &remaining[..size])
+                    })
+                    .await;
+                    let size = match sent {
+                        Ok(size) => size,
+                        Err(error) => {
+                            self.stack_failed(error, &endpoint, meter);
+                            return false;
+                        }
+                    };
+                    if size == 0 {
+                        continue;
                     }
                     remaining = &remaining[size..];
                     self.output.stats.downloaded.fetch_add(size as u64, Relaxed);
@@ -979,15 +995,23 @@ impl Relay {
             let room = self.output.room().await;
             let limit = available
                 .min(DOWNLOAD_FILL_LIMIT)
-                .min(room.saturating_mul(536));
+                .min(room.saturating_mul(MIN_SEGMENT));
             if limit == 0 {
                 return false;
             }
+            let mut claim = None;
             let filled = stream
                 .send_with(limit, |buffers| {
-                    socket.read_vectored(buffers).map_err(Fill::Remote)
+                    let slots = claim.insert(self.output.claim(buffers.len())).slots();
+                    if slots == 0 {
+                        return Ok(0);
+                    }
+                    socket
+                        .read_vectored(&mut buffers[..slots])
+                        .map_err(Fill::Remote)
                 })
                 .await;
+            drop(claim);
             match filled {
                 Ok(count) => {
                     if count > 0 {

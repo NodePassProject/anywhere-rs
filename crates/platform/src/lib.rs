@@ -8,6 +8,7 @@ use std::io;
 #[cfg(unix)]
 use std::os::fd::{BorrowedFd, OwnedFd};
 use std::sync::Arc;
+use std::thread;
 use std::time::Duration;
 
 use anywhere_core::networking::transport::{ConnectionMetrics, Dialer, TrafficLedger};
@@ -19,7 +20,6 @@ use anywhere_engine::{
 use tokio::io::unix::AsyncFd;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep_until};
 
 pub use port::PacketPort;
@@ -311,10 +311,16 @@ async fn run(
     cancel: watch::Receiver<bool>,
 ) -> io::Result<()> {
     let (egress, orders) = mpsc::unbounded_channel();
-    let mut transmitter = tokio::spawn(transmit(writer, output, orders));
+    let (finished, mut transmitter) = oneshot::channel();
+    let runtime = Handle::current();
+    thread::Builder::new()
+        .name("anywhere-tun-writer".into())
+        .spawn(move || {
+            let _ = finished.send(runtime.block_on(transmit(writer, output, orders)));
+        })?;
     let result = receive(reader, tunnel, &egress, &mut transmitter, commands, cancel).await;
-    if !transmitter.is_finished() {
-        transmitter.abort();
+    drop(egress);
+    if !transmitter.is_terminated() {
         let _ = transmitter.await;
     }
     result
@@ -354,7 +360,7 @@ async fn receive(
     reader: &mut Reader,
     tunnel: &mut Tunnel,
     egress: &mpsc::UnboundedSender<Egress>,
-    transmitter: &mut JoinHandle<io::Result<()>>,
+    transmitter: &mut oneshot::Receiver<io::Result<()>>,
     mut commands: mpsc::Receiver<Command>,
     mut cancel: watch::Receiver<bool>,
 ) -> io::Result<()> {

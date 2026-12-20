@@ -16,7 +16,56 @@ struct Queue {
     generation: u64,
     packets: VecDeque<OutboundPacket>,
     capacity: usize,
+    claimed: usize,
+    gated: bool,
     closed: bool,
+}
+
+impl Queue {
+    fn room(&mut self) -> usize {
+        if self.gated {
+            return 0;
+        }
+        let gate = self.capacity - self.capacity / 4;
+        let room = gate.saturating_sub(self.packets.len() + self.claimed);
+        self.gated = room == 0;
+        room
+    }
+
+    fn reopen(&mut self) -> bool {
+        let reopened = self.gated && self.packets.len() + self.claimed <= self.capacity / 2;
+        if reopened {
+            self.gated = false;
+        }
+        reopened
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Claim<'a> {
+    output: &'a Output,
+    slots: usize,
+}
+
+impl Claim<'_> {
+    pub fn slots(&self) -> usize {
+        self.slots
+    }
+}
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        if self.slots == 0 {
+            return;
+        }
+        let mut queue = self.output.lock();
+        queue.claimed = queue.claimed.saturating_sub(self.slots);
+        let reopened = queue.reopen();
+        drop(queue);
+        if reopened {
+            self.output.space.notify_waiters();
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -55,6 +104,8 @@ impl Output {
                     generation: 0,
                     packets: VecDeque::new(),
                     capacity,
+                    claimed: 0,
+                    gated: false,
                     closed: false,
                 }),
                 ready: Notify::new(),
@@ -89,6 +140,7 @@ impl Output {
         queue.packets.clear();
         queue.generation = self.generation;
         queue.capacity = capacity;
+        queue.gated = false;
         drop(queue);
         self.space.notify_waiters();
     }
@@ -125,17 +177,31 @@ impl Output {
         loop {
             let space = self.space.notified();
             {
-                let queue = self.lock();
+                let mut queue = self.lock();
                 if queue.closed || queue.generation != self.generation {
                     return 0;
                 }
-                let room = queue.capacity - queue.packets.len();
+                let room = queue.room();
                 if room > 0 {
                     return room;
                 }
             }
             self.stats.output_stalls.fetch_add(1, Relaxed);
             space.await;
+        }
+    }
+
+    pub fn claim(&self, wanted: usize) -> Claim<'_> {
+        let mut queue = self.lock();
+        let slots = if queue.closed || queue.generation != self.generation {
+            0
+        } else {
+            wanted.min(queue.room())
+        };
+        queue.claimed += slots;
+        Claim {
+            output: self,
+            slots,
         }
     }
 
@@ -147,7 +213,7 @@ impl Output {
                 if queue.closed || queue.generation != self.generation {
                     return false;
                 }
-                if queue.packets.len() < queue.capacity {
+                if queue.room() > 0 {
                     let empty = queue.packets.is_empty();
                     queue.packets.push_back(packet);
                     drop(queue);
@@ -187,11 +253,9 @@ impl PacketReceiver {
         loop {
             {
                 let mut queue = self.0.lock();
-                let before = queue.packets.len();
-                if before != 0 {
+                if !queue.packets.is_empty() {
                     let result = take(&mut queue.packets);
-                    let wake =
-                        before > queue.capacity / 2 && queue.packets.len() <= queue.capacity / 2;
+                    let wake = queue.reopen();
                     drop(queue);
                     if wake {
                         self.0.space.notify_waiters();
@@ -210,5 +274,58 @@ impl PacketReceiver {
 impl Drop for PacketReceiver {
     fn drop(&mut self) {
         self.0.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn producers_stop_a_quarter_short_of_capacity() {
+        let output = Output::new(8);
+        let first = output.claim(100);
+        assert_eq!(first.slots(), 6);
+        assert_eq!(output.claim(1).slots(), 0);
+        drop(first);
+        assert_eq!(output.claim(100).slots(), 6);
+    }
+
+    #[test]
+    fn gate_stays_shut_until_drained_to_half() {
+        let output = Output::new(8);
+        let large = output.claim(5);
+        let small = output.claim(1);
+        assert_eq!(output.claim(1).slots(), 0);
+        drop(small);
+        assert_eq!(output.claim(1).slots(), 0);
+        drop(large);
+        assert_eq!(output.claim(1).slots(), 1);
+    }
+
+    #[test]
+    fn stale_or_closed_output_grants_no_room() {
+        let output = Output::new(8);
+        let next = output.next();
+        assert_eq!(next.claim(1).slots(), 0);
+        next.reset(8);
+        assert_eq!(next.claim(1).slots(), 1);
+        assert_eq!(output.claim(1).slots(), 0);
+        next.close();
+        assert_eq!(next.claim(1).slots(), 0);
+    }
+
+    #[tokio::test]
+    async fn waiting_producer_wakes_once_the_gate_reopens() {
+        let output = Output::new(8);
+        let claim = output.claim(6);
+        let waiter = tokio::spawn({
+            let output = output.clone();
+            async move { output.room().await }
+        });
+        tokio::task::yield_now().await;
+        assert!(!waiter.is_finished());
+        drop(claim);
+        assert_eq!(waiter.await.unwrap(), 6);
     }
 }

@@ -344,7 +344,7 @@ impl Connection {
             }
             match context {
                 Some(context) => {
-                    state.capacity_demand = capacity.threshold;
+                    state.capacity_demand = data.len();
                     park(&mut state.writer, context);
                     Poll::Pending
                 }
@@ -364,7 +364,7 @@ impl Connection {
             }
             let capacity = state.core.send_capacity(limit);
             if capacity.bytes < capacity.threshold {
-                state.capacity_demand = capacity.threshold;
+                state.capacity_demand = limit;
                 park(&mut state.writer, context);
                 return Poll::Pending;
             }
@@ -637,8 +637,7 @@ impl State {
 
     fn wake_writers(&mut self) {
         let closed = self.ended || self.send_finished;
-        if self.writer.is_some() && (closed || self.core.fillable() >= self.capacity_demand.max(1))
-        {
+        if self.writer.is_some() && (closed || self.core.satisfies(self.capacity_demand.max(1))) {
             self.publications
                 .extend(self.writer.take().map(Publication::Wake));
         }

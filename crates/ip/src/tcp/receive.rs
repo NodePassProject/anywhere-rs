@@ -1,13 +1,13 @@
 use std::{collections::VecDeque, mem};
 
-use super::tuning::MAX_PACKET_LEN;
+use super::tuning::{MAX_PACKET_LEN, SPARE_CHUNKS};
 
 #[derive(Debug, Default)]
 pub(crate) struct ReceiveBuffer {
     sealed: VecDeque<Vec<u8>>,
     tail: Vec<u8>,
     unsealed_since: Option<u32>,
-    spare: Vec<u8>,
+    spares: Vec<Vec<u8>>,
     spare_since: Option<u32>,
 }
 
@@ -45,11 +45,16 @@ impl ReceiveBuffer {
             } else {
                 limit.max(bytes.len())
             };
-            if self.spare.capacity() >= capacity {
-                self.tail = mem::take(&mut self.spare);
-                self.spare_since = None;
-            } else {
-                self.tail.reserve_exact(capacity);
+            match self
+                .spares
+                .iter()
+                .rposition(|spare| spare.capacity() >= capacity)
+            {
+                Some(index) => {
+                    self.tail = self.spares.swap_remove(index);
+                    self.spare_since = (!self.spares.is_empty()).then_some(ticks);
+                }
+                None => self.tail.reserve_exact(capacity),
             }
         }
         self.tail.extend_from_slice(bytes);
@@ -79,14 +84,27 @@ impl ReceiveBuffer {
     }
 
     pub(crate) fn recycle(&mut self, mut chunk: Vec<u8>, ticks: u32) {
-        if chunk.capacity() > self.spare.capacity()
-            && chunk.capacity() <= 2 * MAX_PACKET_LEN
-            && (!self.tail.is_empty() || !self.sealed.is_empty())
+        let buffered = !self.tail.is_empty() || !self.sealed.is_empty();
+        if chunk.capacity() == 0
+            || chunk.capacity() > 2 * MAX_PACKET_LEN
+            || !(buffered || chunk.len() * 2 >= chunk.capacity())
         {
-            chunk.clear();
-            self.spare = chunk;
-            self.spare_since = Some(ticks);
+            return;
         }
+        chunk.clear();
+        if self.spares.len() < SPARE_CHUNKS {
+            self.spares.push(chunk);
+        } else if let Some(smallest) = self
+            .spares
+            .iter_mut()
+            .min_by_key(|spare| spare.capacity())
+            .filter(|smallest| smallest.capacity() < chunk.capacity())
+        {
+            *smallest = chunk;
+        } else {
+            return;
+        }
+        self.spare_since = Some(ticks);
     }
 
     pub(crate) fn spare_since(&self) -> Option<u32> {
@@ -94,7 +112,7 @@ impl ReceiveBuffer {
     }
 
     pub(crate) fn release_spare(&mut self) {
-        self.spare = Vec::new();
+        self.spares = Vec::new();
         self.spare_since = None;
     }
 
@@ -133,12 +151,27 @@ mod tests {
     #[test]
     fn quiet_stream_keeps_no_spare() {
         let mut buffer = ReceiveBuffer::default();
-        buffer.append(&[1; 3000], false, 0, LIMIT, SEGMENT);
+        buffer.append(&[1; 1000], false, 0, LIMIT, SEGMENT);
         buffer.seal();
         let chunk = buffer.next(false).unwrap();
         buffer.recycle(chunk, 0);
         assert_eq!(buffer.spare_since(), None);
-        assert_eq!(buffer.spare.capacity(), 0);
+        assert!(buffer.spares.is_empty());
+    }
+
+    #[test]
+    fn full_chunk_is_kept_while_nothing_is_buffered() {
+        let mut buffer = ReceiveBuffer::default();
+        buffer.append(&[1; 3000], false, 0, LIMIT, SEGMENT);
+        buffer.seal();
+        let chunk = buffer.next(false).unwrap();
+        let address = chunk.as_ptr();
+        buffer.recycle(chunk, 4);
+        assert_eq!(buffer.spare_since(), Some(4));
+        buffer.append(&[2; 100], false, 5, LIMIT, SEGMENT);
+        buffer.seal();
+        let reused = buffer.next(false).unwrap();
+        assert_eq!(reused.as_ptr(), address);
     }
 
     #[test]
@@ -149,19 +182,50 @@ mod tests {
         let chunk = buffer.next(false).unwrap();
         buffer.append(&[2; 10], false, 0, LIMIT, SEGMENT);
         buffer.recycle(chunk, 3);
-        assert!(buffer.spare.capacity() >= 3000);
+        assert!(buffer.spares[0].capacity() >= 3000);
         buffer.release_spare();
         assert_eq!(buffer.spare_since(), None);
-        assert_eq!(buffer.spare.capacity(), 0);
+        assert!(buffer.spares.is_empty());
     }
 
     #[test]
-    fn larger_chunk_replaces_small_spare() {
+    fn larger_chunk_replaces_smallest_spare_once_full() {
         let mut buffer = ReceiveBuffer::default();
         buffer.append(&[1; 10], false, 0, LIMIT, SEGMENT);
         buffer.recycle(Vec::with_capacity(16), 0);
-        buffer.recycle(Vec::with_capacity(LIMIT), 1);
-        assert!(buffer.spare.capacity() >= LIMIT);
-        assert_eq!(buffer.spare_since(), Some(1));
+        for _ in 1..SPARE_CHUNKS {
+            buffer.recycle(Vec::with_capacity(LIMIT), 1);
+        }
+        buffer.recycle(Vec::with_capacity(LIMIT), 2);
+        assert_eq!(buffer.spares.len(), SPARE_CHUNKS);
+        assert!(buffer.spares.iter().all(|spare| spare.capacity() >= LIMIT));
+        assert_eq!(buffer.spare_since(), Some(2));
+        buffer.recycle(Vec::with_capacity(16), 3);
+        assert!(buffer.spares.iter().all(|spare| spare.capacity() >= LIMIT));
+        assert_eq!(buffer.spare_since(), Some(2));
+    }
+
+    #[test]
+    fn lagging_reader_receives_into_every_returned_chunk() {
+        let mut buffer = ReceiveBuffer::default();
+        buffer.append(&[1; LIMIT], false, 0, LIMIT, SEGMENT);
+        buffer.append(&[2; LIMIT], false, 0, LIMIT, SEGMENT);
+        buffer.append(&[3; LIMIT], false, 0, LIMIT, SEGMENT);
+        let first = buffer.next(false).unwrap();
+        let second = buffer.next(false).unwrap();
+        let addresses = [first.as_ptr(), second.as_ptr()];
+        buffer.recycle(first, 1);
+        buffer.recycle(second, 1);
+        assert_eq!(buffer.spares.len(), 2);
+        buffer.append(&[4; LIMIT], false, 2, LIMIT, SEGMENT);
+        buffer.append(&[5; LIMIT], false, 2, LIMIT, SEGMENT);
+        assert!(buffer.spares.is_empty());
+        assert_eq!(buffer.spare_since(), None);
+        buffer.seal();
+        let mut reused = Vec::new();
+        while let Some(chunk) = buffer.next(false) {
+            reused.push(chunk.as_ptr());
+        }
+        assert!(addresses.iter().all(|address| reused.contains(address)));
     }
 }
