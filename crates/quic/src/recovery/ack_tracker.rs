@@ -99,6 +99,10 @@ impl AckTracker {
         {
             self.largest_received = Some(packet_number);
             self.largest_received_at = now;
+        } else {
+            for (_, cutoff) in &mut self.sent_acks {
+                *cutoff = (*cutoff).min(packet_number);
+            }
         }
     }
 
@@ -139,32 +143,18 @@ impl AckTracker {
         if !self.requires_ack(delay, now) {
             return None;
         }
-        let largest_received = match self.largest_received {
-            Some(largest) if !self.received.is_empty() => largest,
-            _ => {
-                self.commit_ack();
-                return None;
-            }
-        };
+        let (first, ranges) = self.received.ranges().split_last()?;
         let mut frame = AckFrame {
-            largest_acknowledged: largest_received,
+            largest_acknowledged: first.end - 1,
             ack_delay: 0,
-            first_range: 0,
-            additional_ranges: Vec::new(),
+            first_range: first.end - first.start - 1,
+            additional_ranges: Vec::with_capacity(ranges.len()),
         };
-        let mut ranges = self.received.ranges().iter().rev().peekable();
-        if let Some(first) = ranges.next_if(|first| first.end >= largest_received) {
-            frame.first_range = largest_received - first.start;
-        }
-        let mut smallest = largest_received - frame.first_range;
-        for range in ranges.take(AckFrame::MAX_RANGES) {
-            let largest = range.end - 1;
-            if smallest < largest + 2 {
-                continue;
-            }
+        let mut smallest = first.start;
+        for range in ranges.iter().rev() {
             frame
                 .additional_ranges
-                .push((smallest - largest - 2, range.end - range.start - 1));
+                .push((smallest - range.end - 1, range.end - range.start - 1));
             smallest = range.start;
         }
         if includes_delay
@@ -198,8 +188,8 @@ impl AckTracker {
         let Some(index) = newest else {
             return;
         };
-        let (_, largest_acknowledged) = self.sent_acks[index];
-        self.received.remove_below(largest_acknowledged + 1);
+        let (_, cutoff) = self.sent_acks[index];
+        self.received.remove_below(cutoff);
         self.sent_acks.truncate(index);
     }
 }
