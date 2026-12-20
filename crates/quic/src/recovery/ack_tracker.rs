@@ -21,6 +21,7 @@ pub(crate) struct AckTracker {
     is_immediate_ack_required: bool,
     is_timer_cancelled: bool,
     largest_ack_eliciting_received: Option<u64>,
+    // Local packet number and exclusive retirement cutoff for its ACK.
     sent_acks: VecDeque<(u64, u64)>,
 }
 
@@ -99,6 +100,11 @@ impl AckTracker {
         {
             self.largest_received = Some(packet_number);
             self.largest_received_at = now;
+        } else {
+            // Outstanding ACKs cannot cover a gap filled after they were sent.
+            for (_, cutoff) in &mut self.sent_acks {
+                *cutoff = (*cutoff).min(packet_number);
+            }
         }
     }
 
@@ -139,32 +145,18 @@ impl AckTracker {
         if !self.requires_ack(delay, now) {
             return None;
         }
-        let largest_received = match self.largest_received {
-            Some(largest) if !self.received.is_empty() => largest,
-            _ => {
-                self.commit_ack();
-                return None;
-            }
-        };
+        let (first, ranges) = self.received.ranges().split_last()?;
         let mut frame = AckFrame {
-            largest_acknowledged: largest_received,
+            largest_acknowledged: first.end - 1,
             ack_delay: 0,
-            first_range: 0,
-            additional_ranges: Vec::new(),
+            first_range: first.end - first.start - 1,
+            additional_ranges: Vec::with_capacity(ranges.len()),
         };
-        let mut ranges = self.received.ranges().iter().rev().peekable();
-        if let Some(first) = ranges.next_if(|first| first.end >= largest_received) {
-            frame.first_range = largest_received - first.start;
-        }
-        let mut smallest = largest_received - frame.first_range;
-        for range in ranges.take(AckFrame::MAX_RANGES) {
-            let largest = range.end - 1;
-            if smallest < largest + 2 {
-                continue;
-            }
+        let mut smallest = first.start;
+        for range in ranges.iter().rev() {
             frame
                 .additional_ranges
-                .push((smallest - largest - 2, range.end - range.start - 1));
+                .push((smallest - range.end - 1, range.end - range.start - 1));
             smallest = range.start;
         }
         if includes_delay
@@ -198,8 +190,63 @@ impl AckTracker {
         let Some(index) = newest else {
             return;
         };
-        let (_, largest_acknowledged) = self.sent_acks[index];
-        self.received.remove_below(largest_acknowledged + 1);
+        // Retain the largest number as an anchor for subsequent late arrivals.
+        let (_, cutoff) = self.sent_acks[index];
+        self.received.remove_below(cutoff);
         self.sent_acks.truncate(index);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn late_gap_fill_survives_confirmation_of_older_ack() {
+        let mut tracker = AckTracker::default();
+        tracker.record_received(0, true, 10, 2);
+        assert!(!tracker.requires_ack(5, 14));
+        assert!(tracker.requires_ack(5, 15));
+        tracker.record_received(2, true, 11, 10);
+        let first = tracker.make_ack_frame(11, 25, 3, true).unwrap();
+        assert_eq!(first.ranges().collect::<Vec<_>>(), [2..=2, 0..=0]);
+        tracker.commit_ack();
+        tracker.on_ack_sent(9, 2);
+        tracker.record_received(1, true, 12, 10);
+        let confirmation = |number| AckFrame {
+            largest_acknowledged: number,
+            ack_delay: 0,
+            first_range: 0,
+            additional_ranges: vec![],
+        };
+        tracker.on_ack_frame_acknowledged(&confirmation(9));
+        let second = tracker.make_ack_frame(12, 25, 3, true).unwrap();
+        assert_eq!(second.ranges().flatten().collect::<Vec<_>>(), [1, 2]);
+        tracker.commit_ack();
+        tracker.on_ack_sent(10, 2);
+        tracker.on_ack_frame_acknowledged(&confirmation(10));
+        assert!(tracker.is_duplicate(1));
+        assert!(!tracker.is_duplicate(3));
+        tracker.record_received(3, true, 13, 2);
+        assert!(!tracker.requires_ack(5, 13));
+        tracker.record_received(4, true, 14, 2);
+        assert!(tracker.requires_ack(5, 14));
+    }
+
+    #[test]
+    fn gap_filled_after_confirmation_still_has_an_ack_anchor() {
+        let mut tracker = AckTracker::default();
+        tracker.record_received(4, true, 10, 1);
+        tracker.commit_ack();
+        tracker.on_ack_sent(9, 4);
+        tracker.on_ack_frame_acknowledged(&AckFrame {
+            largest_acknowledged: 9,
+            ack_delay: 0,
+            first_range: 0,
+            additional_ranges: vec![],
+        });
+        tracker.record_received(2, true, 11, 2);
+        let ack = tracker.make_ack_frame(11, 25, 3, true).unwrap();
+        assert_eq!(ack.ranges().collect::<Vec<_>>(), [4..=4, 2..=2]);
     }
 }
