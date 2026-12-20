@@ -1,7 +1,7 @@
 use std::env;
 use std::fs;
 use std::io;
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::AsFd;
 use std::path::PathBuf;
 
 use anywhere_core::networking::transport::SystemPlatform;
@@ -9,9 +9,10 @@ use anywhere_engine::TunnelConfig;
 use anywhere_platform::{TunDevice, TunnelProfile};
 use tokio::signal::unix::{SignalKind, signal};
 
-const USAGE: &str = "Usage: anywhere-tun (--direct | --proxy FILE) [--settings FILE] [--network FILE] [--routing FILE] [--tun-name NAME]\n\
-    stdin: configured read/write TUN file descriptor (raw IP, no PI or virtio header)\n\
+const USAGE: &str = "Usage: anywhere-tun (--direct | --proxy FILE) [--settings FILE] [--network FILE] [--routing FILE] [--tun-name NAME] [--vnet-hdr]\n\
+    stdin: configured read/write TUN file descriptor (raw IP, no PI)\n\
     --tun-name: configured Linux TUN interface to open instead of stdin\n\
+    --vnet-hdr: virtio header before each Linux TUN packet\n\
     --proxy: ProxyConfiguration JSON; --settings: TunnelSettings JSON\n\
     --network: NetworkContext JSON; --routing: ARB1 or ARB2 payload\n\
     Configure routes and exclude the process's own outbound traffic before starting.\n\
@@ -25,6 +26,7 @@ struct Files {
     network: Option<PathBuf>,
     routing: Option<PathBuf>,
     interface: Option<String>,
+    virtio_header: bool,
 }
 
 impl Files {
@@ -43,6 +45,10 @@ impl Files {
                 Some("--tun-name") if files.interface.is_none() => {
                     let name = args.next().ok_or_else(invalid)?;
                     files.interface = Some(name.into_string().map_err(|_| invalid())?);
+                    continue;
+                }
+                Some("--vnet-hdr") if !files.virtio_header => {
+                    files.virtio_header = true;
                     continue;
                 }
                 Some("--proxy") => &mut files.proxy,
@@ -103,19 +109,6 @@ impl Files {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn open_interface(name: &str) -> io::Result<OwnedFd> {
-    anywhere_ioctl::tun::open(name)
-}
-
-#[cfg(not(target_os = "linux"))]
-fn open_interface(_: &str) -> io::Result<OwnedFd> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "--tun-name needs Linux",
-    ))
-}
-
 #[tokio::main(flavor = "multi_thread", worker_threads = 4)]
 pub(super) async fn main() -> io::Result<()> {
     let Some(files) = Files::parse()? else {
@@ -130,7 +123,35 @@ pub(super) async fn main() -> io::Result<()> {
     let (mut profile, config) = files.load().await?;
     let (mut dialer, mut resolvers) = profile.tunnel_dialer(SystemPlatform);
     let device = match &files.interface {
-        Some(name) => TunDevice::start(open_interface(name)?, dialer.clone(), config)?,
+        #[cfg(target_os = "linux")]
+        Some(name) => {
+            let fd = anywhere_ioctl::tun::open(name, files.virtio_header)?;
+            if files.virtio_header {
+                TunDevice::start_virtio(fd, dialer.clone(), config)?
+            } else {
+                TunDevice::start(fd, dialer.clone(), config)?
+            }
+        }
+        #[cfg(target_os = "linux")]
+        None if files.virtio_header => TunDevice::start_virtio(
+            io::stdin().as_fd().try_clone_to_owned()?,
+            dialer.clone(),
+            config,
+        )?,
+        #[cfg(not(target_os = "linux"))]
+        _ if files.virtio_header => {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "--vnet-hdr needs Linux",
+            ));
+        }
+        #[cfg(not(target_os = "linux"))]
+        Some(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "--tun-name needs Linux",
+            ));
+        }
         None => TunDevice::start_borrowed(io::stdin().as_fd(), dialer.clone(), config)?,
     };
     loop {
