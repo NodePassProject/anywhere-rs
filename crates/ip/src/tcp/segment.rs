@@ -36,12 +36,9 @@ impl Segment {
         sequence: u32,
         flags: Flags,
         payload: &[u8],
-        capacity: usize,
+        mut buffer: Arc<[u8]>,
     ) -> Self {
-        let mut buffer = buffer(capacity.max(payload.len()));
-        if let Some(bytes) = Arc::get_mut(&mut buffer) {
-            bytes[HEADROOM..HEADROOM + payload.len()].copy_from_slice(payload);
-        }
+        Arc::make_mut(&mut buffer)[HEADROOM..HEADROOM + payload.len()].copy_from_slice(payload);
         Self::filled(buffer, payload.len()).at(sequence, flags)
     }
 
@@ -109,7 +106,7 @@ impl Segment {
             self.sequence.wrapping_add(at as u32),
             flags,
             remainder,
-            remainder.len(),
+            buffer(remainder.len()),
         );
         self.resize(at);
         tail
@@ -187,4 +184,38 @@ fn make_unique(buffer: &mut Arc<[u8]>, len: usize) {
         bytes[HEADROOM..HEADROOM + len].copy_from_slice(&buffer[HEADROOM..HEADROOM + len]);
     }
     *buffer = copy;
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Buffers(Vec<Arc<[u8]>>);
+
+impl Buffers {
+    pub(crate) fn recycle(&mut self, segment: Segment) {
+        if cfg!(target_os = "linux")
+            && self.0.len() < 64
+            && let Some(bytes) = segment.buffer
+            && bytes.len() <= 2048
+            && Arc::strong_count(&bytes) == 1
+        {
+            self.0.push(bytes);
+        }
+    }
+
+    pub(crate) fn take(&mut self, capacity: usize) -> Arc<[u8]> {
+        self.0
+            .pop()
+            .filter(|bytes| bytes.len() == HEADROOM + capacity)
+            .unwrap_or_else(|| buffer(capacity))
+    }
+
+    pub(crate) fn take_batch(&mut self, capacity: usize, count: usize) -> Vec<Arc<[u8]>> {
+        if self.0.is_empty() {
+            return Vec::new();
+        }
+        let mut buffers = Vec::with_capacity(count);
+        while buffers.len() < count && !self.0.is_empty() {
+            buffers.push(self.take(capacity));
+        }
+        buffers
+    }
 }

@@ -3,7 +3,7 @@ use std::{collections::VecDeque, mem, ops::Range, sync::Arc, time::Instant};
 use super::{
     growth::Growth,
     receive::ReceiveBuffer,
-    segment::Segment,
+    segment::{self, Buffers, Segment},
     sequence::{at_or_before, before, between, earliest},
     template::{Fields, PacketTemplate},
     tuning::{
@@ -129,6 +129,7 @@ pub(crate) struct ControlBlock {
     acknowledged: u32,
     unsent: VecDeque<Segment>,
     unacked: VecDeque<Segment>,
+    pub(crate) buffers: Buffers,
     unsent_oversize: usize,
     reserved_segments: usize,
 
@@ -210,6 +211,7 @@ impl ControlBlock {
             acknowledged: initial_sequence,
             unsent: VecDeque::new(),
             unacked: VecDeque::new(),
+            buffers: Buffers::default(),
             unsent_oversize: 0,
             reserved_segments: 0,
 
@@ -260,6 +262,10 @@ impl ControlBlock {
 
     pub(crate) fn send_buffer_space(&self) -> usize {
         self.send_buffer as usize
+    }
+
+    pub(crate) fn send_buffer_used(&self) -> usize {
+        (self.send_buffer_limit - self.send_buffer) as usize
     }
 
     pub(crate) fn is_drained(&self) -> bool {
@@ -417,7 +423,7 @@ impl ControlBlock {
         }
     }
 
-    pub(crate) fn release_growth(&mut self) {
+    fn release_growth(&mut self) {
         if self.reserved_growth > 0 {
             self.growth.release(mem::take(&mut self.reserved_growth));
         }
@@ -878,8 +884,8 @@ impl ControlBlock {
             self.retransmission_timeout = self.base_timeout();
             self.duplicate_acknowledgments = 0;
             self.acknowledged = acknowledgment;
-            let freed = free_acknowledged(&mut self.unacked, acknowledgment)
-                + free_acknowledged(&mut self.unsent, acknowledgment)
+            let freed = free_acknowledged(&mut self.unacked, acknowledgment, &mut self.buffers)
+                + free_acknowledged(&mut self.unsent, acknowledgment, &mut self.buffers)
                 + release_prefix(self.unacked.front_mut(), acknowledgment)
                 + release_prefix(self.unsent.front_mut(), acknowledgment);
             if self.unsent.is_empty() {
@@ -1212,7 +1218,7 @@ impl ControlBlock {
                 self.send_buffered.wrapping_add(position as u32),
                 Flags::NONE,
                 &bytes[position..position + count],
-                segment_size,
+                self.buffers.take(segment_size),
             ));
             oversize = segment_size - count;
             position += count;
@@ -1268,6 +1274,7 @@ impl ControlBlock {
     fn purge(&mut self) {
         self.unsent.clear();
         self.unacked.clear();
+        self.buffers = Buffers::default();
         self.unsent_oversize = 0;
         self.retransmission_start = None;
         self.discard_out_of_order();
@@ -1508,7 +1515,7 @@ impl ControlBlock {
                 self.acknowledged,
                 Flags::ACK,
                 &head.payload()[offset..=offset],
-                1,
+                segment::buffer(1),
             )
         } else if offset == head.len() && head.flags.contains(Flags::FIN) {
             Segment::control(self.acknowledged, Flags::ACK | Flags::FIN)
@@ -1540,13 +1547,17 @@ fn insert_ordered(queue: &mut VecDeque<Segment>, segment: Segment) -> usize {
     index
 }
 
-fn free_acknowledged(queue: &mut VecDeque<Segment>, acknowledged: u32) -> u32 {
+fn free_acknowledged(
+    queue: &mut VecDeque<Segment>,
+    acknowledged: u32,
+    buffers: &mut Buffers,
+) -> u32 {
     let mut freed = 0;
     while let Some(first) = queue.front()
         && at_or_before(first.end(), acknowledged)
     {
         freed += first.len() as u32;
-        queue.pop_front();
+        buffers.recycle(queue.pop_front().unwrap());
     }
     freed
 }

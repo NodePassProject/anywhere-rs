@@ -879,6 +879,9 @@ impl Relay {
                 return self.fill_download(socket, stream, &endpoint, meter).await;
             }
             loop {
+                if self.output.room().await == 0 {
+                    return false;
+                }
                 let data = match remote.receive().await {
                     Ok(Some(data)) => data,
                     Ok(None) => {

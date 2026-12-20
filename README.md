@@ -27,6 +27,9 @@ cargo run --locked -p anywhere-platform --bin anywhere-tun -- --help
 
 On Linux, pass an already configured, bidirectional TUN descriptor as standard input. The interface must deliver raw IP packets without PI or virtio headers. The host owns the interface and routes; exclude the process's outbound sockets from the tunnel. See the [command entry point](crates/platform/src/bin/anywhere-tun/unix.rs) for configuration and signal handling.
 
+The Linux CLI limits each TUN TCP send buffer to 4 MiB and shares a 32 MiB growth budget above the baseline windows. Library defaults are unchanged.
+SIGUSR1 reports `tcpBufferedBytes` (unsent and unacknowledged payload plus pending fills), `outputBacklog` (packets), `outputStalls` and `droppedOutput`. The byte count excludes spare allocations and kernel buffers. The send limit caps one download at about 4 MiB per round trip to the client.
+
 On Windows there is no TUN descriptor. The host app implements [`PacketPort`](crates/platform/src/port.rs) for a Wintun session and starts the tunnel with `TunDevice::start_port`. The device calls `receive` on its own thread: it blocks until packets arrive and returns how many it delivered, or `Ok(0)` once the port is closed. `close` must wake a blocked `receive`. `try_send` never blocks and returns `WouldBlock` while the send ring is full. The device closes the port when it stops or adopts another one, and `wait` returns only after the device has released the port.
 
 The platform's `protect` hook receives a borrowed socket, through `rustix::fd`, to pin outbound sockets to the physical interface; sockets to loopback addresses are never protected. New files inherit the ACL of their directory, so keep the data directory private to the user. UDP flows do not share a source port across peers, because Winsock has no `SO_REUSEPORT`. Build the library crates on Windows with `-p`, because `anywhere-android` and the `anywhere-tun` command are Unix-only.

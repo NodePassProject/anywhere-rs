@@ -226,6 +226,14 @@ impl Stack {
             .count()
     }
 
+    pub fn tcp_buffered_bytes(&self) -> usize {
+        self.shared
+            .connections()
+            .iter()
+            .map(|c| c.send_buffer_used())
+            .sum()
+    }
+
     pub fn is_idle(&self) -> bool {
         self.connection_count() == 0
     }

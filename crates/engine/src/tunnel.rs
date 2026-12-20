@@ -75,6 +75,12 @@ impl Tunnel {
         }
     }
 
+    pub fn tcp_buffered_bytes(&self) -> usize {
+        self.run
+            .as_ref()
+            .map_or(0, |run| run.stack.tcp_buffered_bytes())
+    }
+
     pub fn stats(&self) -> TunnelStats {
         self.output.stats.snapshot(
             self.run

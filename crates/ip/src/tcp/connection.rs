@@ -42,6 +42,7 @@ enum Publication {
 pub(crate) struct Grant {
     pub(crate) bytes: usize,
     pub(crate) segment_size: usize,
+    pub(crate) buffers: Vec<Arc<[u8]>>,
     segments: usize,
 }
 
@@ -150,6 +151,10 @@ impl Connection {
 
     pub(crate) fn send_buffer_space(&self) -> usize {
         self.lock().core.send_buffer_space()
+    }
+
+    pub(crate) fn send_buffer_used(&self) -> usize {
+        self.lock().core.send_buffer_used()
     }
 
     pub(crate) fn is_time_wait(&self) -> bool {
@@ -378,6 +383,10 @@ impl Connection {
             Poll::Ready(Ok(Grant {
                 bytes,
                 segment_size: capacity.segment_size,
+                buffers: state
+                    .core
+                    .buffers
+                    .take_batch(capacity.segment_size, segments),
                 segments,
             }))
         })
@@ -619,7 +628,6 @@ impl State {
             self.failure = error;
         }
         self.ended = true;
-        self.core.release_growth();
         if error.is_some() {
             self.admission = Admission::Rejected;
             self.core.received.clear();
