@@ -37,6 +37,7 @@ enum Command {
     Adopt(Link, Reply<()>),
     PathChanged(Reply<()>),
     Stats(Reply<TunnelStats>),
+    TcpBuffered(Reply<usize>),
     ResetStats(Reply<()>),
     Active(Reply<Vec<FlowReport>>),
     Recent(Reply<Vec<FlowReport>>),
@@ -258,6 +259,10 @@ impl TunDevice {
         self.request(Command::Stats).await
     }
 
+    pub async fn tcp_buffered_bytes(&self) -> io::Result<usize> {
+        self.request(Command::TcpBuffered).await
+    }
+
     pub async fn reset_stats(&self) -> io::Result<()> {
         self.request(Command::ResetStats).await
     }
@@ -424,6 +429,7 @@ async fn receive(
                     let _ = reply.send(tunnel.path_changed().await);
                 }
                 Some(Command::Stats(reply)) => { let _ = reply.send(Ok(tunnel.stats())); }
+                Some(Command::TcpBuffered(reply)) => { let _ = reply.send(Ok(tunnel.tcp_buffered_bytes())); }
                 Some(Command::ResetStats(reply)) => {
                     tunnel.reset_stats();
                     let _ = reply.send(Ok(()));

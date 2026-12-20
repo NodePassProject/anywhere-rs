@@ -83,6 +83,15 @@ impl Files {
                 routing.as_deref().unwrap_or_default(),
             )?;
             let config = profile.config();
+            #[cfg(target_os = "linux")]
+            let config = {
+                // The TCP peer is on the LAN. Baseline windows are outside this budget.
+                let mut config = config;
+                config.stack.max_send_buffer = 512 * 1024;
+                config.stack.max_window = config.stack.max_window.min(512 * 1024);
+                config.stack.buffer_growth_budget = 32 * 1024 * 1024;
+                config
+            };
             Ok((profile, config))
         })
         .await?
@@ -109,7 +118,12 @@ pub(super) async fn main() -> io::Result<()> {
             _ = interrupt.recv() => break,
             _ = terminate.recv() => break,
             _ = report.recv() => {
+                let stats = device.stats().await?;
                 let snapshot = serde_json::json!({
+                    "tcpBufferedBytes": device.tcp_buffered_bytes().await?,
+                    "outputBacklog": stats.output_backlog,
+                    "outputStalls": stats.output_stalls,
+                    "droppedOutput": stats.dropped_output,
                     "connectionMetrics": device.connection_metrics().snapshot(),
                     "trafficByteCounts": device.traffic_ledger().snapshot(),
                 });

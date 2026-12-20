@@ -3,7 +3,7 @@ use std::{collections::VecDeque, mem, ops::Range, sync::Arc, time::Instant};
 use super::{
     growth::Growth,
     receive::ReceiveBuffer,
-    segment::Segment,
+    segment::{self, Buffers, Segment},
     sequence::{at_or_before, before, between, earliest},
     template::{Fields, PacketTemplate},
     tuning::{
@@ -129,6 +129,7 @@ pub(crate) struct ControlBlock {
     acknowledged: u32,
     unsent: VecDeque<Segment>,
     unacked: VecDeque<Segment>,
+    pub(crate) buffers: Buffers,
     unsent_oversize: usize,
     reserved_segments: usize,
 
@@ -210,6 +211,7 @@ impl ControlBlock {
             acknowledged: initial_sequence,
             unsent: VecDeque::new(),
             unacked: VecDeque::new(),
+            buffers: Buffers::default(),
             unsent_oversize: 0,
             reserved_segments: 0,
 
@@ -260,6 +262,10 @@ impl ControlBlock {
 
     pub(crate) fn send_buffer_space(&self) -> usize {
         self.send_buffer as usize
+    }
+
+    pub(crate) fn send_buffer_used(&self) -> usize {
+        (self.send_buffer_limit - self.send_buffer) as usize
     }
 
     pub(crate) fn is_drained(&self) -> bool {
@@ -417,7 +423,7 @@ impl ControlBlock {
         }
     }
 
-    pub(crate) fn release_growth(&mut self) {
+    fn release_growth(&mut self) {
         if self.reserved_growth > 0 {
             self.growth.release(mem::take(&mut self.reserved_growth));
         }
@@ -878,8 +884,8 @@ impl ControlBlock {
             self.retransmission_timeout = self.base_timeout();
             self.duplicate_acknowledgments = 0;
             self.acknowledged = acknowledgment;
-            let freed = free_acknowledged(&mut self.unacked, acknowledgment)
-                + free_acknowledged(&mut self.unsent, acknowledgment)
+            let freed = free_acknowledged(&mut self.unacked, acknowledgment, &mut self.buffers)
+                + free_acknowledged(&mut self.unsent, acknowledgment, &mut self.buffers)
                 + release_prefix(self.unacked.front_mut(), acknowledgment)
                 + release_prefix(self.unsent.front_mut(), acknowledgment);
             if self.unsent.is_empty() {
@@ -1212,7 +1218,7 @@ impl ControlBlock {
                 self.send_buffered.wrapping_add(position as u32),
                 Flags::NONE,
                 &bytes[position..position + count],
-                segment_size,
+                self.buffers.take(segment_size),
             ));
             oversize = segment_size - count;
             position += count;
@@ -1268,6 +1274,7 @@ impl ControlBlock {
     fn purge(&mut self) {
         self.unsent.clear();
         self.unacked.clear();
+        self.buffers = Buffers::default();
         self.unsent_oversize = 0;
         self.retransmission_start = None;
         self.discard_out_of_order();
@@ -1508,7 +1515,7 @@ impl ControlBlock {
                 self.acknowledged,
                 Flags::ACK,
                 &head.payload()[offset..=offset],
-                1,
+                segment::buffer(1),
             )
         } else if offset == head.len() && head.flags.contains(Flags::FIN) {
             Segment::control(self.acknowledged, Flags::ACK | Flags::FIN)
@@ -1540,13 +1547,17 @@ fn insert_ordered(queue: &mut VecDeque<Segment>, segment: Segment) -> usize {
     index
 }
 
-fn free_acknowledged(queue: &mut VecDeque<Segment>, acknowledged: u32) -> u32 {
+fn free_acknowledged(
+    queue: &mut VecDeque<Segment>,
+    acknowledged: u32,
+    buffers: &mut Buffers,
+) -> u32 {
     let mut freed = 0;
     while let Some(first) = queue.front()
         && at_or_before(first.end(), acknowledged)
     {
         freed += first.len() as u32;
-        queue.pop_front();
+        buffers.recycle(queue.pop_front().unwrap());
     }
     freed
 }
@@ -1564,4 +1575,175 @@ fn release_prefix(segment: Option<&mut Segment>, acknowledged: u32) -> u32 {
     }
     segment.drop_prefix(count);
     count as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tcp::ConnectionKey;
+
+    fn established(ipv6: bool, mss: u16) -> (ControlBlock, TcpHeader) {
+        let key = if ipv6 {
+            ConnectionKey::new(
+                "[fd00::1]:1000".parse().unwrap(),
+                "[fd00::2]:443".parse().unwrap(),
+            )
+        } else {
+            ConnectionKey::new(([10, 0, 0, 1], 1000).into(), ([10, 0, 0, 2], 443).into())
+        };
+        let initial = u32::MAX - 2000;
+        let syn = InboundSegment {
+            key,
+            header: TcpHeader {
+                source_port: 1000,
+                destination_port: 443,
+                sequence: 1,
+                acknowledgment: 0,
+                data_offset: 20,
+                flags: Flags::SYN,
+                window: u16::MAX,
+            },
+            options: if mss == 0 {
+                &[]
+            } else {
+                &[2, 4, (mss >> 8) as u8, mss as u8]
+            },
+            payload: &[],
+        };
+        let mut core = ControlBlock::new(
+            &syn,
+            initial,
+            0,
+            false,
+            Arc::new(Growth::new(0, WINDOW, WINDOW)),
+        );
+        core.send_syn_ack();
+        let ack = TcpHeader {
+            sequence: 2,
+            acknowledgment: initial + 1,
+            flags: Flags::ACK,
+            ..syn.header
+        };
+        core.input(&ack, &[], &[]);
+        core.effects.clear();
+        (core, ack)
+    }
+
+    #[test]
+    fn zero_window_and_partial_ack_preserve_queued_packets() {
+        let (mut core, mut ack) = established(false, 1460);
+        core.send_window = 0;
+        assert_eq!(core.write(&[7; 1460]), 1460);
+        core.output();
+        assert!(core.unacked.is_empty());
+        assert_eq!(core.send_buffer_used(), 1460);
+        core.input(&ack, &[], &[]);
+        core.output();
+        let Effect::Packet(first) = core.effects.pop().unwrap() else {
+            panic!()
+        };
+        ack.acknowledgment = ack.acknowledgment.wrapping_add(511);
+        core.input(&ack, &[], &[]);
+        assert_eq!(core.send_buffer_used(), 949);
+        assert_eq!(core.unacked[0].payload(), &[7; 949]);
+        ack.acknowledgment = core.send_next;
+        core.input(&ack, &[], &[]);
+        assert_eq!(core.send_buffer_used(), 0);
+        assert_eq!(core.write(&[9; 1460]), 1460);
+        assert_eq!(&first.as_bytes()[40..], &[7; 1460]);
+    }
+
+    #[test]
+    fn growth_stays_charged_until_purge_or_drop() {
+        for abort in [true, false] {
+            let (mut core, _) = established(false, 1460);
+            let cost = 2 * SEND_BUFFER as usize;
+            let growth = Arc::new(Growth::new(cost, WINDOW, 2 * SEND_BUFFER));
+            core.growth = growth.clone();
+            core.send_window = 4 * SEND_BUFFER;
+            assert!(core.grow_send_buffer());
+            assert_eq!(core.write(&[1; 1460]), 1460);
+            core.close();
+            assert!(!growth.reserve(1));
+            if abort {
+                core.terminate(true, Some(ConnectionError::Aborted));
+                assert!(growth.reserve(cost));
+            }
+            drop(core);
+            if !abort {
+                assert!(growth.reserve(cost));
+            }
+            assert!(!growth.reserve(1));
+        }
+    }
+    #[test]
+    fn four_downloads_stop_at_the_limit_and_resume_after_ack() {
+        let limit = 512 * 1024;
+        let growth = Arc::new(Growth::new(32 * 1024 * 1024, WINDOW, limit));
+        let mut ack = TcpHeader {
+            source_port: 1000,
+            destination_port: 443,
+            sequence: 1,
+            acknowledgment: 0,
+            data_offset: 20,
+            flags: Flags::SYN,
+            window: u16::MAX,
+        };
+        let mut streams: Vec<_> = (1000..1004)
+            .map(|port| {
+                let syn = InboundSegment {
+                    key: ConnectionKey::new(
+                        ([10, 0, 0, 1], port).into(),
+                        ([10, 0, 0, 2], 443).into(),
+                    ),
+                    header: TcpHeader {
+                        source_port: port,
+                        ..ack
+                    },
+                    options: &[2, 4, 5, 180, 1, 3, 3, 14],
+                    payload: &[],
+                };
+                let mut core = ControlBlock::new(&syn, 10, 0, false, growth.clone());
+                core.send_syn_ack();
+                core.input(
+                    &TcpHeader {
+                        sequence: 2,
+                        acknowledgment: 11,
+                        flags: Flags::ACK,
+                        ..syn.header
+                    },
+                    &[],
+                    &[],
+                );
+                core.effects.clear();
+                core
+            })
+            .collect();
+        ack.flags = Flags::ACK;
+        ack.sequence = 2;
+        let data = vec![42; 128 * 1024];
+        for _ in 0..3 {
+            for core in &mut streams {
+                let mut sent = 0;
+                loop {
+                    let written = core.write(&data);
+                    if written == 0 {
+                        break;
+                    }
+                    sent += written;
+                    core.output();
+                    core.effects.clear();
+                }
+                assert_eq!(sent, limit as usize);
+                assert_eq!(core.fillable(), 0);
+                assert_eq!(core.send_buffer_used(), limit as usize);
+                assert_eq!(core.write(&data), 0);
+                ack.acknowledgment = core.send_next;
+                core.input(&ack, &[], &[]);
+                assert!(core.is_drained());
+                assert_eq!(core.send_buffer_used(), 0);
+                assert_eq!(core.fillable(), limit as usize);
+            }
+        }
+    }
 }

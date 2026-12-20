@@ -36,12 +36,9 @@ impl Segment {
         sequence: u32,
         flags: Flags,
         payload: &[u8],
-        capacity: usize,
+        mut buffer: Arc<[u8]>,
     ) -> Self {
-        let mut buffer = buffer(capacity.max(payload.len()));
-        if let Some(bytes) = Arc::get_mut(&mut buffer) {
-            bytes[HEADROOM..HEADROOM + payload.len()].copy_from_slice(payload);
-        }
+        Arc::make_mut(&mut buffer)[HEADROOM..HEADROOM + payload.len()].copy_from_slice(payload);
         Self::filled(buffer, payload.len()).at(sequence, flags)
     }
 
@@ -109,7 +106,7 @@ impl Segment {
             self.sequence.wrapping_add(at as u32),
             flags,
             remainder,
-            remainder.len(),
+            buffer(remainder.len()),
         );
         self.resize(at);
         tail
@@ -187,4 +184,69 @@ fn make_unique(buffer: &mut Arc<[u8]>, len: usize) {
         bytes[HEADROOM..HEADROOM + len].copy_from_slice(&buffer[HEADROOM..HEADROOM + len]);
     }
     *buffer = copy;
+}
+// Reuse only acknowledged buffers of this connection that the output queue has released.
+#[derive(Debug, Default)]
+pub(crate) struct Buffers(Vec<Arc<[u8]>>);
+
+impl Buffers {
+    pub(crate) fn recycle(&mut self, segment: Segment) {
+        if cfg!(any(target_os = "linux", test))
+            && self.0.len() < 64
+            && let Some(bytes) = segment.buffer
+            && bytes.len() <= 2048
+            && Arc::strong_count(&bytes) == 1
+        {
+            self.0.push(bytes);
+        }
+    }
+
+    pub(crate) fn take(&mut self, capacity: usize) -> Arc<[u8]> {
+        self.0
+            .pop()
+            .filter(|bytes| bytes.len() == HEADROOM + capacity)
+            .unwrap_or_else(|| buffer(capacity))
+    }
+
+    pub(crate) fn take_batch(&mut self, capacity: usize, count: usize) -> Vec<Arc<[u8]>> {
+        if self.0.is_empty() {
+            return Vec::new();
+        }
+        let mut buffers = Vec::with_capacity(count);
+        while buffers.len() < count && !self.0.is_empty() {
+            buffers.push(self.take(capacity));
+        }
+        buffers
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recycling_is_bounded_and_skips_live_packets() {
+        let mut pool = Buffers::default();
+        let mut segment = Segment::with_payload(0, Flags::ACK, b"old", buffer(1460));
+        let Some(saved) = &segment.buffer else {
+            unreachable!()
+        };
+        let saved = saved.clone();
+        segment.append(b"tail");
+        assert_eq!(&saved[HEADROOM..HEADROOM + 3], b"old");
+        assert_eq!(segment.payload(), b"oldtail");
+        pool.recycle(Segment::filled(saved.clone(), 3));
+        assert!(pool.0.is_empty());
+        let Some(bytes) = &segment.buffer else {
+            unreachable!()
+        };
+        let ptr = bytes.as_ptr();
+        pool.recycle(segment);
+        assert_eq!(pool.take(1460).as_ptr(), ptr);
+        for _ in 0..100 {
+            pool.recycle(Segment::filled(buffer(1460), 1460));
+        }
+        assert_eq!(pool.0.len(), 64);
+        assert_eq!(pool.take(1440).len(), HEADROOM + 1440);
+    }
 }

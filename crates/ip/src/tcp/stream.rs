@@ -181,24 +181,25 @@ impl TcpStream {
         self.connection.terminate(false);
     }
 
-    fn fill_segments<E, F>(&self, grant: Grant, fill: F) -> Result<usize, E>
+    fn fill_segments<E, F>(&self, mut grant: Grant, fill: F) -> Result<usize, E>
     where
         E: From<ConnectionError>,
         F: FnOnce(&mut [IoSliceMut<'_>]) -> Result<usize, E>,
     {
         let (limit, segment_size) = (grant.bytes, grant.segment_size);
+        let mut buffers = std::mem::take(&mut grant.buffers);
         let mut reservation = Reservation {
             connection: &self.connection,
             grant: Some(grant),
         };
-        let mut buffers: Vec<Arc<[u8]>> = (0..limit.div_ceil(segment_size))
-            .map(|_| segment::buffer(segment_size))
-            .collect();
+        buffers.resize_with(limit.div_ceil(segment_size), || {
+            segment::buffer(segment_size)
+        });
         let filled = {
             let mut remaining = limit;
             let mut slices: Vec<IoSliceMut<'_>> = buffers
                 .iter_mut()
-                .filter_map(Arc::get_mut)
+                .map(Arc::make_mut)
                 .map(|bytes| {
                     let length = remaining.min(segment_size);
                     remaining -= length;
