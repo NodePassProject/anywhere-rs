@@ -75,7 +75,6 @@ impl Tunnel {
         }
     }
 
-    /// TCP payload queued for the device, including pending fill reservations.
     pub fn tcp_buffered_bytes(&self) -> usize {
         self.run
             .as_ref()

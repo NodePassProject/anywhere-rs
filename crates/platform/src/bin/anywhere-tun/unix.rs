@@ -85,10 +85,8 @@ impl Files {
             let config = profile.config();
             #[cfg(target_os = "linux")]
             let config = {
-                // The TCP peer is on the LAN. Baseline windows are outside this budget.
                 let mut config = config;
-                config.stack.max_send_buffer = 512 * 1024;
-                config.stack.max_window = config.stack.max_window.min(512 * 1024);
+                config.stack.max_send_buffer = 4 * 1024 * 1024;
                 config.stack.buffer_growth_budget = 32 * 1024 * 1024;
                 config
             };

@@ -879,8 +879,6 @@ impl Relay {
                 return self.fill_download(socket, stream, &endpoint, meter).await;
             }
             loop {
-                // Avoid retaining another proxy record per flow while output is full.
-                // Check room again after the read because other flows share this queue.
                 if self.output.room().await == 0 {
                     return false;
                 }

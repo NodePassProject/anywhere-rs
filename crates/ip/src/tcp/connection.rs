@@ -628,7 +628,6 @@ impl State {
             self.failure = error;
         }
         self.ended = true;
-        // Normal close can leave unacknowledged data. Purge or Drop returns its growth budget.
         if error.is_some() {
             self.admission = Admission::Rejected;
             self.core.received.clear();

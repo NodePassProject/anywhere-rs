@@ -226,7 +226,6 @@ impl Stack {
             .count()
     }
 
-    /// Payload bytes in TCP send buffers, including reserved space being filled.
     pub fn tcp_buffered_bytes(&self) -> usize {
         self.shared
             .connections()

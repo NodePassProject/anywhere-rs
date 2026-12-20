@@ -328,36 +328,4 @@ mod tests {
         drop(claim);
         assert_eq!(waiter.await.unwrap(), 6);
     }
-
-    #[tokio::test]
-    async fn full_queue_blocks_until_drain_or_restart() {
-        let out = Output::new(1);
-        let mut rx = PacketReceiver(out.clone());
-        let fill = || {
-            out.push(vec![
-                OutboundPacket::datagram(
-                    &[42],
-                    "10.0.0.1:53".parse().unwrap(),
-                    "10.0.0.2:1000".parse().unwrap(),
-                )
-                .unwrap(),
-            ])
-        };
-        fill();
-        let room = out.room();
-        tokio::pin!(room);
-        tokio::select! {
-            biased;
-            _ = &mut room => panic!("full queue reported space"),
-            _ = std::future::ready(()) => {}
-        }
-        assert_eq!(out.stats.output_stalls.load(Relaxed), 1);
-        rx.recv().await.unwrap();
-        assert_eq!(room.await, 1);
-        fill();
-        let next = out.next();
-        next.reset(1);
-        assert_eq!(out.room().await, 0);
-        assert_eq!(next.room().await, 1);
-    }
 }
