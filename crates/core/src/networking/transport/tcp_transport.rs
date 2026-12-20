@@ -294,7 +294,6 @@ impl TcpTransport {
         }
     }
 
-    /// Writes all of `data`, as `send` does, without taking ownership of it.
     pub async fn send_slice(&self, data: &[u8]) -> Result<()> {
         let _turn = self.send_turn.lock().await;
         let stream = self.active()?;
@@ -329,9 +328,6 @@ impl TcpTransport {
             .await
     }
 
-    /// Runs `read` once the socket has data. Its second argument is the
-    /// `FIONREAD` count measured just before, when still current, so that it
-    /// need not ask again.
     async fn read_with<T>(
         &self,
         mut read: impl FnMut(&TcpStream, Option<usize>) -> io::Result<(usize, T)>,

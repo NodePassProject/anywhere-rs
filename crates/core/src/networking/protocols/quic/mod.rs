@@ -199,7 +199,7 @@ impl QuicConnection {
             .congestion_controller(congestion_control.controller())
             .build(timestamp())
             .map_err(connection_error)?;
-        let shared = Shared::new(engine, handshake, network);
+        let shared = Shared::new(engine, handshake, network, config.server_name.clone());
         let connection = Self(Arc::new(Owner(shared.clone())));
         tokio::spawn(
             shared
@@ -259,7 +259,12 @@ impl QuicConnection {
         self.shared().with(|s| {
             s.engine
                 .export_keying_material(label, context, length)
-                .map_err(connection_error)
+                .map_err(|error| match error {
+                    EngineError::ExporterUnavailable => {
+                        connection_error("keying material exporter unavailable")
+                    }
+                    _ => connection_error(error),
+                })
         })
     }
 
@@ -348,7 +353,7 @@ impl QuicConnection {
 
     pub async fn send_datagrams(&self, data: Vec<Bytes>) -> Result<()> {
         let shared = self.shared();
-        shared.with(|session| {
+        let result = shared.with(|session| {
             session
                 .engine
                 .send_datagrams(data)
@@ -361,7 +366,16 @@ impl QuicConnection {
                 })?;
             session.wakeups.flush = true;
             Ok(())
-        })
+        });
+        if let Err(error) = &result
+            && matches!(
+                error.root(),
+                AnywhereError::Quic(QuicError::DatagramQueueFull)
+            )
+        {
+            shared.note_datagram_overflow();
+        }
+        result
     }
 
     pub async fn receive_datagram(&self) -> Result<Bytes> {

@@ -12,7 +12,7 @@ use super::tls12_record::Tls12Direction;
 use crate::crypto::aead::{Aead, TAG_LEN};
 use crate::models::TlsVersion;
 use crate::networking::transport::ByteTransport;
-use crate::{AnywhereError, Error, Result, TlsError, TlsRecordError};
+use crate::{AnywhereError, Error, RealityError, Result, TlsError, TlsRecordError};
 
 pub(super) const CONTENT_CHANGE_CIPHER_SPEC: u8 = 0x14;
 pub(super) const CONTENT_ALERT: u8 = 0x15;
@@ -207,7 +207,7 @@ impl Ingress {
             let length = usize::from(u16::from_be_bytes([header[3], header[4]]));
             if length > MAX_RECORD_CIPHERTEXT {
                 return Err(record_error(TlsRecordError::Malformed {
-                    detail: format!("record of {length} bytes exceeds the limit"),
+                    detail: format!("record overflow ({length} bytes)"),
                 }));
             }
             if self.buffer.len() < RECORD_HEADER_LEN + length {
@@ -300,6 +300,7 @@ pub struct TlsRecordConnection<T> {
     egress: Mutex<Protection>,
     ingress: Mutex<Ingress>,
     key_update_requested: AtomicBool,
+    reality: bool,
 }
 
 impl<T> std::fmt::Debug for TlsRecordConnection<T> {
@@ -379,7 +380,25 @@ impl<T: ByteTransport> TlsRecordConnection<T> {
                 failure: None,
             }),
             key_update_requested: AtomicBool::new(false),
+            reality: false,
         }
+    }
+
+    pub(super) fn into_reality(mut self) -> Self {
+        self.reality = true;
+        self
+    }
+
+    fn decryption_error(&self, error: Error) -> Error {
+        if self.reality
+            && matches!(
+                error.root(),
+                AnywhereError::Tls(TlsError::Record(TlsRecordError::AuthenticationFailed))
+            )
+        {
+            return AnywhereError::Tls(TlsError::Reality(RealityError::DecryptionFailed)).into();
+        }
+        error
     }
 
     pub(in crate::networking::protocols) fn with_single_record_reads(mut self) -> Self {
@@ -502,7 +521,8 @@ impl<T: ByteTransport> ByteTransport for TlsRecordConnection<T> {
                 .ingress
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .process(&self.key_update_requested)?;
+                .process(&self.key_update_requested)
+                .map_err(|error| self.decryption_error(error))?;
             if self.key_update_requested.swap(false, Ordering::SeqCst) {
                 self.update_keys(false).await?;
             }

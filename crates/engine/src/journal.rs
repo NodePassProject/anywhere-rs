@@ -294,6 +294,10 @@ impl Meter<'_> {
         self.lock().report.id
     }
 
+    pub fn is_evicted(&self) -> bool {
+        self.lock().report.state == FlowState::ResourceLimit
+    }
+
     pub fn classify(
         &self,
         protocol: Protocol,

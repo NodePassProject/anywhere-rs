@@ -113,7 +113,10 @@ impl Header {
                     return Err(violation("non-minimal WebSocket length"));
                 }
                 if value > MAX_PAYLOAD as u64 {
-                    return Err(violation("WebSocket frame exceeds 1 MiB"));
+                    return Err(error(ProxyError::WebSocketClosed {
+                        code: 1009,
+                        reason: "frame too large".into(),
+                    }));
                 }
                 value as usize
             }

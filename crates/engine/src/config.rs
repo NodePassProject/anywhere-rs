@@ -18,6 +18,12 @@ pub struct Flow {
     pub destination: SocketAddr,
 }
 
+impl Flow {
+    pub fn key(&self) -> String {
+        format!("{}-{}", self.source, self.destination)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum VlessUdpMode {
     #[default]

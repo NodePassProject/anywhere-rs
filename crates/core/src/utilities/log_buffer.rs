@@ -8,6 +8,8 @@ use super::traced_error::{Error, Frame};
 const RETENTION: Duration = Duration::from_secs(300);
 const MAX_ENTRIES: usize = 200;
 
+static SINK: Mutex<Option<LogBuffer>> = Mutex::new(None);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LogLevel {
     Info,
@@ -131,6 +133,44 @@ impl LogBuffer {
 
     pub fn clear(&self) {
         self.lock().clear();
+    }
+
+    pub fn install_as_sink(&self) {
+        *sink() = Some(self.clone());
+    }
+
+    pub fn remove_as_sink(&self) {
+        let mut sink = sink();
+        if sink
+            .as_ref()
+            .is_some_and(|installed| Arc::ptr_eq(&installed.0, &self.0))
+        {
+            *sink = None;
+        }
+    }
+}
+
+fn sink() -> MutexGuard<'static, Option<LogBuffer>> {
+    SINK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub fn log(entry: LogEntry) {
+    let installed = sink().clone();
+    if let Some(buffer) = installed {
+        buffer.append(entry);
+    }
+}
+
+pub fn warning(scope: LogScope, message: impl Into<String>, subject: Option<String>) {
+    log(LogEntry {
+        subject,
+        ..LogEntry::new(LogLevel::Warning, scope, message)
+    });
+}
+
+pub fn report(scope: LogScope, message: impl Into<String>, subject: Option<String>, error: &Error) {
+    if let Some(entry) = LogEntry::failure(scope, message, subject, error, None) {
+        log(entry);
     }
 }
 

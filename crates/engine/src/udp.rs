@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use anywhere_core::LogScope;
@@ -452,6 +452,7 @@ impl UdpPlane {
                 .output
                 .journal
                 .start(flow, protocol, relay.config().udp_idle_timeout);
+            let _ = receiver.request.set(meter.id());
             tokio::select! {
                 () = meter.cancelled() => (),
                 () = forward(&relay, &shared, flow, receiver, protocol, target, &meter) => (),
@@ -532,6 +533,7 @@ struct Uplink {
     ready: Notify,
     routed: Mutex<Option<(bool, String)>>,
     warned: AtomicBool,
+    request: OnceLock<u64>,
 }
 
 #[derive(Default)]
@@ -568,7 +570,8 @@ impl Uplink {
         relay.output.stats.dropped_udp.fetch_add(count, Relaxed);
         if !self.warned.swap(true, Relaxed) {
             let mut entry = LogEntry::new(LogLevel::Warning, LogScope::UDP, "Uplink buffer full");
-            entry.subject = flow.map(|flow| format!("{} -> {}", flow.source, flow.destination));
+            entry.subject = flow.map(|flow| flow.key());
+            entry.request = self.request.get().copied();
             relay.log(entry);
         }
     }
@@ -751,7 +754,7 @@ async fn forward(
         policy_host,
         pinned: target.pinned,
     };
-    let endpoint = format!("{}:{}", plan.host, flow.destination.port());
+    let endpoint = flow.key();
     let remote = match relay.connect(flow, plan, meter).await {
         Ok(remote) => remote,
         Err((reason, _)) => {

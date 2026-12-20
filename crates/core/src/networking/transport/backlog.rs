@@ -34,8 +34,6 @@ fn claim(signalled_at: &AtomicU64, now: u64) -> bool {
 }
 
 pub fn note_backlog() {
-    // Called for every full batch read from a busy device or socket: without a
-    // hook there is nothing to signal, so skip reading the clock.
     if !INSTALLED.load(Relaxed) || !claim(&SIGNALLED_AT, elapsed_nanos()) {
         return;
     }

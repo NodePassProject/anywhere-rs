@@ -94,8 +94,6 @@ impl TcpStream {
         self.connection.consume(count)
     }
 
-    /// Same as `consume(chunk.len())` for a chunk that `receive` returned, and
-    /// lets the stream receive into the chunk's allocation again.
     pub fn consume_chunk(&self, chunk: Vec<u8>) -> bool {
         self.connection.consume_chunk(chunk)
     }

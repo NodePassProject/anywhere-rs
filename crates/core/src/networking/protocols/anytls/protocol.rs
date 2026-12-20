@@ -29,7 +29,7 @@ impl<'a> Request<'a> {
     pub fn new(settings: &'a AnyTlsConfiguration, request: ProxyRequest<'_>) -> Result<Self> {
         if settings.password.is_empty() || settings.tls_configuration().is_none() {
             return Err(error(ProxyError::InvalidConfiguration {
-                detail: "password and TLS settings are required".into(),
+                detail: "password not set".into(),
             }));
         }
         let (host, port) = request.destination();

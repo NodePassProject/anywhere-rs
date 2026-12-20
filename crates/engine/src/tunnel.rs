@@ -33,6 +33,7 @@ pub struct Tunnel {
 impl Tunnel {
     pub fn start(dialer: Dialer, config: TunnelConfig) -> io::Result<(Self, PacketReceiver)> {
         let output = Output::new(config.output_capacity);
+        output.logs.install_as_sink();
         let mut tunnel = Self {
             dialer,
             output: output.clone(),
@@ -203,6 +204,7 @@ fn closed() -> io::Error {
 
 impl Drop for Tunnel {
     fn drop(&mut self) {
+        self.output.logs.remove_as_sink();
         self.output.close();
     }
 }
@@ -260,6 +262,7 @@ impl Run {
     fn cancel(&mut self) {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
+            self.relay.stop();
             self.stack.shutdown();
         }
     }

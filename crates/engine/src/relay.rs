@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 use std::time::Duration;
 
@@ -110,6 +110,7 @@ pub(crate) struct Relay {
     rejected: Mutex<RejectedIps>,
     tcp_connections: AtomicUsize,
     tcp_pressure: Throttle,
+    stopping: AtomicBool,
 }
 
 impl std::fmt::Debug for Relay {
@@ -160,7 +161,22 @@ impl Relay {
             rejected: Mutex::default(),
             tcp_connections: AtomicUsize::new(0),
             tcp_pressure: Throttle::default(),
+            stopping: AtomicBool::new(false),
         }
+    }
+
+    pub fn stop(&self) {
+        self.stopping.store(true, Relaxed);
+    }
+
+    fn stack_failed(&self, error: ConnectionError, endpoint: &str, meter: &Meter<'_>) {
+        if error != ConnectionError::Aborted || self.stopping.load(Relaxed) || meter.is_evicted() {
+            return;
+        }
+        let mut entry = LogEntry::new(LogLevel::Warning, LogScope::TCP, "IPStack aborted");
+        entry.subject = Some(endpoint.to_owned());
+        entry.request = Some(meter.id());
+        self.log(entry);
     }
 
     pub fn config(&self) -> Arc<TunnelConfig> {
@@ -516,7 +532,10 @@ impl Relay {
         let mut measurement = None;
         let port = flow.destination.port();
         let host = plan.host;
-        let endpoint = format!("{host}:{port}");
+        let endpoint = match flow.command {
+            ProxyEndpointCommand::Tcp => format!("{host}:{port}"),
+            ProxyEndpointCommand::Udp => flow.key(),
+        };
         let mut failure = None;
         let config = match plan.decision.route {
             Route::Direct => self.direct.clone(),
@@ -829,12 +848,13 @@ impl Relay {
                     match stream.receive().await {
                         Ok(Some(data)) => data,
                         Ok(None) => return remote.shutdown_write(),
-                        Err(_) => return false,
+                        Err(error) => {
+                            self.stack_failed(error, &endpoint, meter);
+                            return false;
+                        }
                     }
                 };
                 let len = data.len();
-                // A direct socket copies the chunk, so the stream can receive into
-                // it again; a proxy keeps what it is given.
                 let (sent, spent) = match &remote {
                     Connection::Tcp(socket) => (socket.send_slice(&data).await, Some(data)),
                     _ => (remote.send(data.into()).await, None),
@@ -877,7 +897,11 @@ impl Relay {
                 while !remaining.is_empty() {
                     let room = self.output.room().await;
                     let size = remaining.len().min(room.saturating_mul(536));
-                    if size == 0 || stream.send(&remaining[..size]).await.is_err() {
+                    if size == 0 {
+                        return false;
+                    }
+                    if let Err(error) = stream.send(&remaining[..size]).await {
+                        self.stack_failed(error, &endpoint, meter);
                         return false;
                     }
                     remaining = &remaining[size..];
@@ -922,13 +946,13 @@ impl Relay {
 }
 
 enum Fill {
-    Stack,
+    Stack(ConnectionError),
     Remote(Error),
 }
 
 impl From<ConnectionError> for Fill {
-    fn from(_: ConnectionError) -> Self {
-        Self::Stack
+    fn from(error: ConnectionError) -> Self {
+        Self::Stack(error)
     }
 }
 
@@ -974,7 +998,10 @@ impl Relay {
                         meter.download(count);
                     }
                 }
-                Err(Fill::Stack) => return false,
+                Err(Fill::Stack(error)) => {
+                    self.stack_failed(error, endpoint, meter);
+                    return false;
+                }
                 Err(Fill::Remote(error)) => {
                     self.report_failure(LogScope::TCP, "Receive failed", endpoint, &error, meter);
                     return false;

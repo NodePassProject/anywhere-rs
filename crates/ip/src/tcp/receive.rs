@@ -7,8 +7,6 @@ pub(crate) struct ReceiveBuffer {
     sealed: VecDeque<Vec<u8>>,
     tail: Vec<u8>,
     unsealed_since: Option<u32>,
-    /// A delivered chunk the reader gave back, to receive into next instead of
-    /// a fresh allocation.
     spare: Vec<u8>,
     spare_since: Option<u32>,
 }
@@ -80,10 +78,6 @@ impl ReceiveBuffer {
         Some(mem::take(&mut self.tail))
     }
 
-    /// Keeps `chunk`'s allocation for the data that arrives next, but only while
-    /// more is already buffered. A spare that is not used within
-    /// `SPARE_LIFETIME` ticks is released, so a stream that has gone quiet
-    /// keeps no memory.
     pub(crate) fn recycle(&mut self, mut chunk: Vec<u8>, ticks: u32) {
         if chunk.capacity() > self.spare.capacity()
             && chunk.capacity() <= 2 * MAX_PACKET_LEN

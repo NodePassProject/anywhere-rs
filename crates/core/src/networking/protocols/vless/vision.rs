@@ -197,7 +197,7 @@ impl Reader {
             let padding = usize::from(u16::from_be_bytes([ph, pl]));
             if command > DIRECT || len + padding > 8192 {
                 return Err(error(ProxyError::ProtocolViolation {
-                    detail: "invalid Vision block".into(),
+                    detail: "invalid Vision padding command".into(),
                 }));
             }
             if self.buffer.len() < 5 + len + padding {

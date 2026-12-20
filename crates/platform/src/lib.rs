@@ -310,14 +310,9 @@ async fn run(
     commands: mpsc::Receiver<Command>,
     cancel: watch::Receiver<bool>,
 ) -> io::Result<()> {
-    // A TUN write also runs the receiving side of the host's network stack, so
-    // writing from the loop that reads the device would serialize both
-    // directions of every flow on one thread: a task of its own writes instead.
     let (egress, orders) = mpsc::unbounded_channel();
     let mut transmitter = tokio::spawn(transmit(writer, output, orders));
     let result = receive(reader, tunnel, &egress, &mut transmitter, commands, cancel).await;
-    // Once finished, the task has dropped the writer, and `receive` may have
-    // taken its result already: waiting for it again would panic.
     if !transmitter.is_finished() {
         transmitter.abort();
         let _ = transmitter.await;
@@ -325,12 +320,8 @@ async fn run(
     result
 }
 
-/// What the reading loop tells the transmit task.
 enum Egress {
-    /// Write to an adopted device from now on. The reader it replaces comes
-    /// along, so that its device stays open until nothing is written to it.
     Adopt(Writer, Reader),
-    /// A restart drops the packets taken from the tunnel but not written yet.
     Discard,
 }
 
