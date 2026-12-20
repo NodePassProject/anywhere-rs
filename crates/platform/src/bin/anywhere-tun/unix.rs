@@ -1,7 +1,7 @@
 use std::env;
 use std::fs;
 use std::io;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::path::PathBuf;
 
 use anywhere_core::networking::transport::SystemPlatform;
@@ -9,8 +9,9 @@ use anywhere_engine::TunnelConfig;
 use anywhere_platform::{TunDevice, TunnelProfile};
 use tokio::signal::unix::{SignalKind, signal};
 
-const USAGE: &str = "Usage: anywhere-tun (--direct | --proxy FILE) [--settings FILE] [--network FILE] [--routing FILE]\n\
+const USAGE: &str = "Usage: anywhere-tun (--direct | --proxy FILE) [--settings FILE] [--network FILE] [--routing FILE] [--tun-name NAME]\n\
     stdin: configured read/write TUN file descriptor (raw IP, no PI or virtio header)\n\
+    --tun-name: configured Linux TUN interface to open instead of stdin\n\
     --proxy: ProxyConfiguration JSON; --settings: TunnelSettings JSON\n\
     --network: NetworkContext JSON; --routing: ARB1 or ARB2 payload\n\
     Configure routes and exclude the process's own outbound traffic before starting.\n\
@@ -23,6 +24,7 @@ struct Files {
     settings: Option<PathBuf>,
     network: Option<PathBuf>,
     routing: Option<PathBuf>,
+    interface: Option<String>,
 }
 
 impl Files {
@@ -36,6 +38,11 @@ impl Files {
                 Some("--help" | "-h") => return Ok(None),
                 Some("--direct") if !direct => {
                     direct = true;
+                    continue;
+                }
+                Some("--tun-name") if files.interface.is_none() => {
+                    let name = args.next().ok_or_else(invalid)?;
+                    files.interface = Some(name.into_string().map_err(|_| invalid())?);
                     continue;
                 }
                 Some("--proxy") => &mut files.proxy,
@@ -96,6 +103,19 @@ impl Files {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn open_interface(name: &str) -> io::Result<OwnedFd> {
+    anywhere_ioctl::tun::open(name)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn open_interface(_: &str) -> io::Result<OwnedFd> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "--tun-name needs Linux",
+    ))
+}
+
 #[tokio::main(flavor = "multi_thread", worker_threads = 4)]
 pub(super) async fn main() -> io::Result<()> {
     let Some(files) = Files::parse()? else {
@@ -109,7 +129,10 @@ pub(super) async fn main() -> io::Result<()> {
     let mut network = signal(SignalKind::user_defined2())?;
     let (mut profile, config) = files.load().await?;
     let (mut dialer, mut resolvers) = profile.tunnel_dialer(SystemPlatform);
-    let device = TunDevice::start_borrowed(io::stdin().as_fd(), dialer.clone(), config)?;
+    let device = match &files.interface {
+        Some(name) => TunDevice::start(open_interface(name)?, dialer.clone(), config)?,
+        None => TunDevice::start_borrowed(io::stdin().as_fd(), dialer.clone(), config)?,
+    };
     loop {
         tokio::select! {
             result = device.wait() => return result,

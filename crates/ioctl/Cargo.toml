@@ -1,0 +1,17 @@
+[package]
+name = "anywhere-ioctl"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Linux ioctls that the rustix crate does not wrap"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = "1"
+
+[lints.rust]
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

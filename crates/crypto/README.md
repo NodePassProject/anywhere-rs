@@ -4,7 +4,8 @@ The BoringSSL primitives that [`boring`](https://crates.io/crates/boring) does n
 safe interface, for the Rust crates of Anywhere on Linux and Android. Each one is a thin wrapper around
 the BoringSSL function; no cryptography is implemented here.
 
-This is the one crate of the family that contains `unsafe` code, so that the others can forbid it.
+This crate and `anywhere-ioctl` are the only ones of the family that contain `unsafe` code, so that the
+others can forbid it.
 
 ## ChaCha20
 

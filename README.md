@@ -13,8 +13,9 @@ The Rust libraries of Anywhere for multi-platform.
 | `anywhere-ip` | [User-space TCP/IP stack for TUN devices](crates/ip/README.md) |
 | `anywhere-quic` | [Client-side QUIC stack](crates/quic/README.md) |
 | `anywhere-crypto` | [BoringSSL primitives that `boring` does not expose](crates/crypto/README.md) |
+| `anywhere-ioctl` | [Linux ioctls that `rustix` does not wrap](crates/ioctl/src/lib.rs) |
 
-All crates share the workspace version. `anywhere-crypto` is the only crate that contains `unsafe` code; every other crate forbids it.
+All crates share the workspace version. `anywhere-crypto` and `anywhere-ioctl` are the only crates that contain `unsafe` code; every other crate forbids it.
 
 ## Build
 
@@ -25,7 +26,7 @@ cargo build --locked --release -p anywhere-platform --bin anywhere-tun
 cargo run --locked -p anywhere-platform --bin anywhere-tun -- --help
 ```
 
-On Linux, pass an already configured, bidirectional TUN descriptor as standard input. The interface must deliver raw IP packets without PI or virtio headers. The host owns the interface and routes; exclude the process's outbound sockets from the tunnel. See the [command entry point](crates/platform/src/bin/anywhere-tun/unix.rs) for configuration and signal handling.
+On Linux, pass an already configured, bidirectional TUN descriptor as standard input, or let the command open a configured interface with `--tun-name NAME`. The interface must deliver raw IP packets without PI or virtio headers. The host owns the interface and routes; exclude the process's outbound sockets from the tunnel. A persistent interface that belongs to the command's user (`ip tuntap add dev NAME mode tun user UID`) opens without `CAP_NET_ADMIN`. See the [command entry point](crates/platform/src/bin/anywhere-tun/unix.rs) for configuration and signal handling.
 
 The Linux CLI limits each TUN TCP send buffer to 4 MiB and shares a 32 MiB growth budget above the baseline windows. Library defaults are unchanged.
 SIGUSR1 reports `tcpBufferedBytes` (unsent and unacknowledged payload plus pending fills), `outputBacklog` (packets), `outputStalls` and `droppedOutput`. The byte count excludes spare allocations and kernel buffers. The send limit caps one download at about 4 MiB per round trip to the client.

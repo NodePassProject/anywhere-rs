@@ -125,6 +125,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "anywhere-ioctl"
+version = "2.8.4"
+dependencies = [
+ "rustix",
+]
+
+[[package]]
 name = "anywhere-ip"
 version = "2.8.4"
 dependencies = [
@@ -137,6 +144,7 @@ version = "2.8.4"
 dependencies = [
  "anywhere-core",
  "anywhere-engine",
+ "anywhere-ioctl",
  "rustix",
  "serde_json",
  "tokio",
