@@ -284,12 +284,12 @@ impl UdpTransport {
 }
 
 #[cfg(unix)]
-fn share_port(socket: &Socket) -> io::Result<()> {
-    socket.set_reuse_port(true)
+fn share_port(socket: &Socket, shared: bool) -> io::Result<()> {
+    socket.set_reuse_port(shared)
 }
 
 #[cfg(not(unix))]
-fn share_port(_: &Socket) -> io::Result<()> {
+fn share_port(_: &Socket, _: bool) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
@@ -306,26 +306,38 @@ fn open(
     dialer.protect(socket.as_fd(), peer.ip())?;
     socket.set_nonblocking(true)?;
     let mut ports = source.map(|source| source.0.lock().unwrap_or_else(PoisonError::into_inner));
-    let shared = ports.as_mut().and_then(|ports| {
+    let mut shared = ports.as_mut().and_then(|ports| {
         let bindings = &mut ports[usize::from(peer.is_ipv6())];
         bindings
             .peers
             .retain(|_, socket| socket.strong_count() != 0);
         if bindings.peers.contains_key(&peer)
             || (peer.is_ipv6() && socket.set_only_v6(true).is_err())
-            || share_port(&socket).is_err()
         {
             return None;
         }
         Some(bindings)
     });
     let previous = shared.as_ref().map_or(0, |bindings| bindings.port);
+    let held = shared
+        .as_ref()
+        .and_then(|bindings| bindings.peers.values().find_map(Weak::upgrade));
+    if held.is_some() {
+        share_port(&socket, true)?;
+    }
     if previous == 0
         || socket
             .bind(&SocketAddr::new(local, previous).into())
             .is_err()
     {
+        if held.is_some() {
+            share_port(&socket, false)?;
+            shared = None;
+        }
         socket.bind(&SocketAddr::new(local, 0).into())?;
+    }
+    if held.is_none() && shared.is_some() && share_port(&socket, true).is_err() {
+        shared = None;
     }
     socket.connect(&peer.into())?;
     let socket = std::net::UdpSocket::from(socket);
