@@ -12,7 +12,7 @@ use tokio::signal::unix::{SignalKind, signal};
 const USAGE: &str = "Usage: anywhere-tun (--direct | --proxy FILE) [--settings FILE] [--network FILE] [--routing FILE] [--tun-name NAME] [--vnet-hdr]\n\
     stdin: configured read/write TUN file descriptor (raw IP, no PI)\n\
     --tun-name: configured Linux TUN interface to open instead of stdin\n\
-    --vnet-hdr: 10-byte virtio header before each packet (Linux)\n\
+    --vnet-hdr: virtio header before each Linux TUN packet\n\
     --proxy: ProxyConfiguration JSON; --settings: TunnelSettings JSON\n\
     --network: NetworkContext JSON; --routing: ARB1 or ARB2 payload\n\
     Configure routes and exclude the process's own outbound traffic before starting.\n\
