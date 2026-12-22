@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::tunnel::{DEFAULT_DOH, DEFAULT_UDP};
+use super::tunnel::{DEFAULT_DNS_DOH_URL, DEFAULT_DNS_UDP_SERVER};
 use super::{DnsMode, QuicPolicy, TunnelSettings};
 use crate::networking::dns::DnsUpstream;
 use crate::utilities::uuid::Uuid;
@@ -42,8 +42,8 @@ impl Default for SettingsSnapshot {
             selected_configuration_id: None,
             selected_chain_id: None,
             subscription_dns_mode: DnsMode::Default,
-            subscription_dns_udp_server: DEFAULT_UDP.into(),
-            subscription_dns_doh_url: DEFAULT_DOH.into(),
+            subscription_dns_udp_server: DEFAULT_DNS_UDP_SERVER.into(),
+            subscription_dns_doh_url: DEFAULT_DNS_DOH_URL.into(),
             remnawave_hwid_enabled: false,
             remnawave_hwid: None,
             rule_set_assignments: BTreeMap::new(),

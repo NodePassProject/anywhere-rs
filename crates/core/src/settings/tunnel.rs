@@ -9,8 +9,8 @@ use crate::networking::dns::{DnsHosts, DnsUpstream, normalized_host};
 use crate::networking::protocols::tls::CertificatePolicy;
 use crate::utilities::uuid::Uuid;
 
-pub(super) const DEFAULT_UDP: &str = "1.1.1.1";
-pub(super) const DEFAULT_DOH: &str = "https://cloudflare-dns.com/dns-query";
+pub const DEFAULT_DNS_UDP_SERVER: &str = "1.1.1.1";
+pub const DEFAULT_DNS_DOH_URL: &str = "https://cloudflare-dns.com/dns-query";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,9 +72,9 @@ impl DnsMode {
             Self::Udp => DnsUpstream::parse_udp(udp_server)
                 .unwrap_or_else(|| DnsUpstream::Udp(([1, 1, 1, 1], 53).into())),
             Self::Doh => DnsUpstream::parse_doh(doh_url)
-                .unwrap_or_else(|| DnsUpstream::Doh(DEFAULT_DOH.into())),
+                .unwrap_or_else(|| DnsUpstream::Doh(DEFAULT_DNS_DOH_URL.into())),
             Self::Dot => DnsUpstream::parse_dot(udp_server).unwrap_or_else(|| DnsUpstream::Dot {
-                host: DEFAULT_UDP.into(),
+                host: DEFAULT_DNS_UDP_SERVER.into(),
                 port: 853,
             }),
         }
@@ -177,7 +177,7 @@ impl Default for TunnelSettings {
             allow_insecure: false,
             trusted_certificate_sha256s: Vec::new(),
             fallback_dns_mode: FallbackDnsMode::Default,
-            fallback_dns_server: DEFAULT_UDP.into(),
+            fallback_dns_server: DEFAULT_DNS_UDP_SERVER.into(),
             tunnel_included_routes: Vec::new(),
             tunnel_excluded_routes: Vec::new(),
             proxy_server_addresses: Vec::new(),
@@ -192,14 +192,14 @@ impl Default for TunnelSettings {
             ssid_proxy_modes: BTreeMap::new(),
             gateway_detection_enabled: false,
             proxy_dns_mode: DnsMode::Default,
-            proxy_dns_udp_server: DEFAULT_UDP.into(),
-            proxy_dns_doh_url: DEFAULT_DOH.into(),
+            proxy_dns_udp_server: DEFAULT_DNS_UDP_SERVER.into(),
+            proxy_dns_doh_url: DEFAULT_DNS_DOH_URL.into(),
             ech_dns_mode: DnsMode::Default,
-            ech_dns_udp_server: DEFAULT_UDP.into(),
-            ech_dns_doh_url: DEFAULT_DOH.into(),
+            ech_dns_udp_server: DEFAULT_DNS_UDP_SERVER.into(),
+            ech_dns_doh_url: DEFAULT_DNS_DOH_URL.into(),
             local_request_dns_mode: DnsMode::Default,
-            local_request_dns_udp_server: DEFAULT_UDP.into(),
-            local_request_dns_doh_url: DEFAULT_DOH.into(),
+            local_request_dns_udp_server: DEFAULT_DNS_UDP_SERVER.into(),
+            local_request_dns_doh_url: DEFAULT_DNS_DOH_URL.into(),
             host_mappings: Vec::new(),
             power_mode: PowerMode::Blaze,
             legacy_default_target_id: None,
@@ -254,7 +254,9 @@ impl TunnelSettings {
     pub fn fallback_dns_upstream(&self) -> DnsUpstream {
         match self.fallback_dns_mode {
             FallbackDnsMode::Default => DnsUpstream::System,
-            FallbackDnsMode::Udp => DnsMode::Udp.upstream(&self.fallback_dns_server, DEFAULT_DOH),
+            FallbackDnsMode::Udp => {
+                DnsMode::Udp.upstream(&self.fallback_dns_server, DEFAULT_DNS_DOH_URL)
+            }
         }
     }
 
