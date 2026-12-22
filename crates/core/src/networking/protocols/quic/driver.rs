@@ -9,7 +9,7 @@ use anywhere_quic::{
     TransportErrorCode,
 };
 use bytes::Bytes;
-use tokio::sync::Notify;
+use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tokio::time;
 
 use super::path::{Carrier, Network};
@@ -68,6 +68,13 @@ struct State {
     close_packet: Option<(Path, Bytes)>,
 }
 
+/// Scratch space for writing one batch of packets.
+struct Outgoing {
+    buffer: Vec<u8>,
+    packets: Vec<Bytes>,
+    destinations: Vec<Path>,
+}
+
 pub(super) struct Shared {
     state: Mutex<State>,
     pub handshake: Arc<HandshakeInfo>,
@@ -76,6 +83,8 @@ pub(super) struct Shared {
     pub accept: Notify,
     pub datagram: Notify,
     pub flush: Notify,
+    /// Held while a batch is written and sent, so packets leave in the order they were written.
+    sending: AsyncMutex<()>,
     timer: DeadlineTimer,
     coarse: Option<DeadlineRegistration>,
     shutdown: Notify,
@@ -116,6 +125,7 @@ impl Shared {
             accept: Notify::new(),
             datagram: Notify::new(),
             flush: Notify::new(),
+            sending: AsyncMutex::new(()),
             timer: DeadlineTimer::new(),
             coarse: TickScheduler::shared().map(|scheduler| scheduler.register(shared.clone())),
             shutdown: Notify::new(),
@@ -315,6 +325,7 @@ impl Shared {
         name: &str,
     ) -> Result<()> {
         let mut packets = Vec::with_capacity(BATCH_SIZE);
+        let mut outgoing = self.outgoing()?;
         loop {
             tokio::task::consume_budget().await;
             packets.clear();
@@ -340,6 +351,12 @@ impl Shared {
             })?;
             if let Some(chain) = certificates {
                 self.verify_peer(chain, dialer.clone(), name.to_owned());
+            }
+            // Send what the batch made due, acknowledgments first, before reading on: a busy
+            // receive path would otherwise hold them until the task yields to the writer. When
+            // the writer is in the middle of a send, it sends them after that.
+            if let Ok(_sending) = self.sending.try_lock() {
+                self.transmit(transport, &mut outgoing).await?;
             }
         }
     }
@@ -371,46 +388,70 @@ impl Shared {
         });
     }
 
-    async fn write(&self, transport: &Carrier<impl DatagramTransport>) -> Result<()> {
+    fn outgoing(&self) -> Result<Outgoing> {
         let size = self.with(|s| Ok(s.engine.settings().max_send_udp_payload_size))?;
-        let mut buffer = vec![0; size];
-        let mut packets = Vec::with_capacity(BATCH_SIZE);
-        let mut destinations = Vec::with_capacity(BATCH_SIZE);
+        Ok(Outgoing {
+            buffer: vec![0; size],
+            packets: Vec::with_capacity(BATCH_SIZE),
+            destinations: Vec::with_capacity(BATCH_SIZE),
+        })
+    }
+
+    /// Writes up to one batch of the packets that are due and sends them. Returns how many were
+    /// written. The caller holds `sending`.
+    async fn transmit(
+        &self,
+        transport: &Carrier<impl DatagramTransport>,
+        outgoing: &mut Outgoing,
+    ) -> Result<usize> {
+        let Outgoing {
+            buffer,
+            packets,
+            destinations,
+        } = outgoing;
+        packets.clear();
+        destinations.clear();
+        let poke = self.with(|session| {
+            let engine = &mut session.engine;
+            let before = engine.state();
+            let now = self.now();
+            while packets.len() < BATCH_SIZE {
+                let Some(tx) = engine.write(buffer, now) else {
+                    break;
+                };
+                packets.push(Bytes::copy_from_slice(&buffer[..tx.len]));
+                destinations.push(tx.path);
+            }
+            engine.finish_writing(now);
+            session.wakeups.status |= before != engine.state();
+            self.events(session)?;
+            Ok(self.reschedule_timer(session))
+        })?;
+        if poke && let Some(coarse) = &self.coarse {
+            coarse.poke();
+        }
+        let mut offset = 0;
+        for paths in destinations.chunk_by(|a, b| a == b) {
+            let path = paths[0];
+            let end = offset + paths.len();
+            if let Err(error) = transport.send(path, &packets[offset..end]).await {
+                self.path_error(path, error)?;
+            }
+            offset = end;
+        }
+        Ok(packets.len())
+    }
+
+    async fn write(&self, transport: &Carrier<impl DatagramTransport>) -> Result<()> {
+        let mut outgoing = self.outgoing()?;
         loop {
             tokio::task::consume_budget().await;
-            packets.clear();
-            destinations.clear();
-            let poke = self.with(|session| {
-                let engine = &mut session.engine;
-                let before = engine.state();
-                let now = self.now();
-                while packets.len() < BATCH_SIZE {
-                    let Some(tx) = engine.write(&mut buffer, now) else {
-                        break;
-                    };
-                    packets.push(Bytes::copy_from_slice(&buffer[..tx.len]));
-                    destinations.push(tx.path);
-                }
-                engine.finish_writing(now);
-                session.wakeups.status |= before != engine.state();
-                self.events(session)?;
-                Ok(self.reschedule_timer(session))
-            })?;
-            if poke && let Some(coarse) = &self.coarse {
-                coarse.poke();
-            }
-            if packets.is_empty() {
+            let sent = {
+                let _sending = self.sending.lock().await;
+                self.transmit(transport, &mut outgoing).await?
+            };
+            if sent == 0 {
                 self.flush.notified().await;
-                continue;
-            }
-            let mut offset = 0;
-            for paths in destinations.chunk_by(|a, b| a == b) {
-                let path = paths[0];
-                let end = offset + paths.len();
-                if let Err(error) = transport.send(path, &packets[offset..end]).await {
-                    self.path_error(path, error)?;
-                }
-                offset = end;
             }
         }
     }
