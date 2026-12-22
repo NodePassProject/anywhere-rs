@@ -34,6 +34,12 @@ pub async fn fetch_subscription(
     .await
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuleSubscription {
+    pub url: String,
+    pub rule_set: RoutingRuleSet,
+}
+
 #[derive(Clone, Debug)]
 pub struct UpdateService<C = HttpClient> {
     store: DataStore,
@@ -92,17 +98,40 @@ impl<C: FetchClient> UpdateService<C> {
     }
 
     pub async fn subscribe_rules(&self, url: &str) -> Result<Uuid, UpdateError> {
+        let subscription = self.fetch_rule_subscription(url).await?;
+        self.add_rule_subscription(subscription).await
+    }
+
+    pub async fn fetch_rule_subscription(
+        &self,
+        url: &str,
+    ) -> Result<RuleSubscription, UpdateError> {
         let uri = rule_url(url)?;
-        let parsed = self.fetch_rules(&uri).await?;
-        self.commit(move |catalog| {
+        let mut rule_set = self.fetch_rules(&uri).await?;
+        if rule_set.name.is_empty() {
             let segment = uri.path().rsplit('/').next().unwrap_or_default();
-            let fallback = segment
+            rule_set.name = segment
                 .rsplit_once('.')
                 .map(|(name, _)| name)
                 .filter(|s| !s.is_empty())
                 .or(uri.host())
-                .unwrap_or("Subscription");
-            catalog.import_rules(parsed, fallback, Some(uri.to_string()), Timestamp::now())
+                .unwrap_or("Subscription")
+                .into();
+        }
+        Ok(RuleSubscription {
+            url: uri.to_string(),
+            rule_set,
+        })
+    }
+
+    pub async fn add_rule_subscription(
+        &self,
+        subscription: RuleSubscription,
+    ) -> Result<Uuid, UpdateError> {
+        self.commit(move |catalog| {
+            let RuleSubscription { url, rule_set } = subscription;
+            let name = rule_set.name.clone();
+            catalog.import_rules(rule_set, &name, Some(url), Timestamp::now())
         })
         .await
     }

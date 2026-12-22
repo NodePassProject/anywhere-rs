@@ -20,4 +20,4 @@ pub use models::{
 pub use rules::{RoutingRuleSet, RuleSetImportRoute};
 pub use selection::ProxySelection;
 pub use subscription::{ImportError, SubscriptionDocument, parse_subscription};
-pub use updates::{UpdateService, fetch_subscription};
+pub use updates::{RuleSubscription, UpdateService, fetch_subscription};
