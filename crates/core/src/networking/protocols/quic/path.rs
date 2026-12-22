@@ -14,6 +14,9 @@ use crate::networking::transport::{
 };
 use crate::{AnywhereError, Error, QuicError, Result, TransportError};
 
+/// Kernel buffer size asked for on each QUIC socket; the kernel caps it at its own limit.
+const SOCKET_BUFFER: usize = 8 * 1024 * 1024;
+
 #[derive(Clone)]
 struct Socket {
     path: Path,
@@ -55,6 +58,8 @@ pub(super) async fn open_socket(
     codec: &Codec,
 ) -> Result<UdpTransport> {
     let udp = UdpTransport::connect(dialer, host, port, DialResolution::Proxies).await?;
+    // The default receive buffer overflows on a fast download before the driver reads it.
+    udp.enlarge_buffers(SOCKET_BUFFER);
     if let Some(prelude) = codec.as_ref().and_then(|codec| codec.prelude()) {
         udp.send(prelude).await?;
     }

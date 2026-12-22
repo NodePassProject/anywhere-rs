@@ -119,6 +119,15 @@ impl UdpTransport {
         &self.endpoint
     }
 
+    /// Asks for kernel socket buffers of this size; the kernel caps them at its own limits.
+    pub fn enlarge_buffers(&self, bytes: usize) {
+        if let Ok(socket) = self.active() {
+            let socket = SockRef::from(&*socket);
+            let _ = socket.set_recv_buffer_size(bytes);
+            let _ = socket.set_send_buffer_size(bytes);
+        }
+    }
+
     pub fn diagnostics(&self) -> UdpDiagnostics {
         self.lock().diagnostics
     }
