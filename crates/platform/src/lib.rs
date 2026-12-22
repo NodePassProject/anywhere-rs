@@ -2,6 +2,8 @@
 mod device;
 mod port;
 mod profile;
+#[cfg(target_os = "linux")]
+mod virtio;
 
 use std::collections::VecDeque;
 use std::io;
@@ -55,6 +57,13 @@ pub struct TunDevice {
     throughput_test: ThroughputTest,
 }
 
+#[derive(Clone, Copy)]
+enum Format {
+    Raw,
+    #[cfg(target_os = "linux")]
+    Virtio,
+}
+
 enum Link {
     #[cfg(unix)]
     Fd(OwnedFd),
@@ -62,17 +71,17 @@ enum Link {
 }
 
 impl Link {
-    fn register(self) -> io::Result<(Reader, Writer)> {
-        match self {
+    fn register(self, format: Format) -> io::Result<(Reader, Writer)> {
+        match (self, format) {
             #[cfg(unix)]
-            Self::Fd(fd) => {
+            (Self::Fd(fd), format) => {
                 let fd = Arc::new(device::register(fd)?);
                 Ok((
-                    Reader::Fd(fd.clone(), device::Ingress::new()),
-                    Writer::Fd(fd),
+                    Reader::Fd(fd.clone(), device::Ingress::new(format)),
+                    Writer::Fd(fd, format),
                 ))
             }
-            Self::Port(port) => {
+            (Self::Port(port), _) => {
                 let (reader, writer) = port::register(port)?;
                 Ok((Reader::Port(reader), Writer::Port(writer)))
             }
@@ -87,6 +96,14 @@ enum Reader {
 }
 
 impl Reader {
+    fn format(&self) -> Format {
+        match self {
+            #[cfg(unix)]
+            Self::Fd(_, ingress) => ingress.format,
+            Self::Port(_) => Format::Raw,
+        }
+    }
+
     fn reads(&self, link: &Link) -> bool {
         matches!((self, link), (Self::Port(reader), Link::Port(port)) if reader.reads(port))
     }
@@ -110,7 +127,7 @@ impl Reader {
 
 enum Writer {
     #[cfg(unix)]
-    Fd(Arc<AsyncFd<OwnedFd>>),
+    Fd(Arc<AsyncFd<OwnedFd>>, Format),
     Port(port::Writer),
 }
 
@@ -118,7 +135,7 @@ impl Writer {
     async fn send(&self, pending: &mut VecDeque<OutboundPacket>) -> io::Result<()> {
         match self {
             #[cfg(unix)]
-            Self::Fd(fd) => device::write_batch(fd.writable().await?, pending),
+            Self::Fd(fd, format) => device::write_batch(fd.writable().await?, pending, *format),
             Self::Port(writer) => writer.send(pending).await,
         }
     }
@@ -127,7 +144,12 @@ impl Writer {
 impl TunDevice {
     #[cfg(unix)]
     pub fn start(fd: OwnedFd, dialer: Dialer, config: TunnelConfig) -> io::Result<Self> {
-        Self::launch(Link::Fd(fd), dialer, config)
+        Self::launch(Link::Fd(fd), dialer, config, Format::Raw)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn start_virtio(fd: OwnedFd, dialer: Dialer, config: TunnelConfig) -> io::Result<Self> {
+        Self::launch(Link::Fd(fd), dialer, config, Format::Virtio)
     }
 
     pub fn start_port(
@@ -135,12 +157,17 @@ impl TunDevice {
         dialer: Dialer,
         config: TunnelConfig,
     ) -> io::Result<Self> {
-        Self::launch(Link::Port(port), dialer, config)
+        Self::launch(Link::Port(port), dialer, config, Format::Raw)
     }
 
-    fn launch(link: Link, dialer: Dialer, config: TunnelConfig) -> io::Result<Self> {
+    fn launch(
+        link: Link,
+        dialer: Dialer,
+        config: TunnelConfig,
+        format: Format,
+    ) -> io::Result<Self> {
         let runtime = Handle::try_current().map_err(io::Error::other)?;
-        let (mut reader, writer) = link.register()?;
+        let (mut reader, writer) = link.register(format)?;
         let (mut tunnel, output) = Tunnel::start(dialer, config)?;
         let metrics = tunnel.connection_metrics().clone();
         let traffic = tunnel.traffic_ledger().clone();
@@ -369,6 +396,7 @@ async fn receive(
     mut commands: mpsc::Receiver<Command>,
     mut cancel: watch::Receiver<bool>,
 ) -> io::Result<()> {
+    let format = reader.format();
     let mut replacement = None;
     let mut restarted: Option<Instant> = None;
     let mut deferred: Option<(Option<Dialer>, Box<TunnelConfig>)> = None;
@@ -419,7 +447,7 @@ async fn receive(
                     let result = if reader.reads(&link) {
                         Ok(())
                     } else {
-                        link.register().map(|registered| {
+                        link.register(format).map(|registered| {
                             replacement = Some(registered);
                         })
                     };
