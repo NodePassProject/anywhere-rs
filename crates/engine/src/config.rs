@@ -199,7 +199,7 @@ impl Default for TunnelConfig {
             flow_log_capacity: 0,
             max_udp_flows: 1024,
             udp_buffer_budget: 128 * 1024 * 1024,
-            output_capacity: 4096,
+            output_capacity: 256,
             handshake_timeout: Duration::from_secs(10),
             tcp_idle_timeout: Duration::from_secs(7440),
             udp_idle_timeout: Duration::from_secs(30),
