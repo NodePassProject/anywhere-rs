@@ -28,8 +28,6 @@ pub struct SettingsSnapshot {
     #[serde(rename = "remnawaveHWID", skip_serializing_if = "Option::is_none")]
     pub remnawave_hwid: Option<String>,
     pub rule_set_assignments: BTreeMap<String, String>,
-    #[serde(flatten)]
-    pub extra: BTreeMap<String, Value>,
 }
 
 impl Default for SettingsSnapshot {
@@ -41,13 +39,12 @@ impl Default for SettingsSnapshot {
             },
             selected_configuration_id: None,
             selected_chain_id: None,
-            subscription_dns_mode: DnsMode::Default,
+            subscription_dns_mode: DnsMode::System,
             subscription_dns_udp_server: DEFAULT_DNS_UDP_SERVER.into(),
             subscription_dns_doh_url: DEFAULT_DNS_DOH_URL.into(),
             remnawave_hwid_enabled: false,
             remnawave_hwid: None,
             rule_set_assignments: BTreeMap::new(),
-            extra: BTreeMap::new(),
         }
     }
 }
@@ -62,6 +59,10 @@ impl SettingsSnapshot {
         values
             .entry("quicPolicy")
             .or_insert_with(|| "automatic".into());
+        values.retain(|key, value| {
+            let entry = Map::from_iter([(key.clone(), value.clone())]);
+            serde_json::from_value::<Self>(Value::Object(entry)).is_ok()
+        });
         serde_json::from_value(Value::Object(values))
     }
 

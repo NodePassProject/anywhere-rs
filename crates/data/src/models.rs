@@ -1,3 +1,5 @@
+use anywhere_core::networking::dns::DnsUpstream;
+use anywhere_core::settings::{DEFAULT_DNS_DOH_URL, DEFAULT_DNS_UDP_SERVER, DnsMode};
 use anywhere_core::utilities::base64;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -181,6 +183,30 @@ impl SubscriptionMetadata {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SubscriptionDns {
+    pub mode: DnsMode,
+    pub udp_server: String,
+    pub doh_url: String,
+}
+
+impl Default for SubscriptionDns {
+    fn default() -> Self {
+        Self {
+            mode: DnsMode::System,
+            udp_server: DEFAULT_DNS_UDP_SERVER.into(),
+            doh_url: DEFAULT_DNS_DOH_URL.into(),
+        }
+    }
+}
+
+impl SubscriptionDns {
+    pub fn upstream(&self) -> DnsUpstream {
+        self.mode.upstream(&self.udp_server, &self.doh_url)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Subscription {
@@ -192,6 +218,8 @@ pub struct Subscription {
     pub last_update: Option<Timestamp>,
     #[serde(default)]
     pub is_name_customized: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dns: Option<SubscriptionDns>,
     #[serde(flatten)]
     pub metadata: SubscriptionMetadata,
     #[serde(flatten)]
@@ -206,6 +234,7 @@ impl Subscription {
             url: url.into(),
             last_update: None,
             is_name_customized: false,
+            dns: None,
             metadata: SubscriptionMetadata::default(),
             revision: Revision::new(Timestamp::now()),
         }
@@ -219,16 +248,19 @@ impl Subscription {
 }
 
 pub(crate) fn decode_icon(value: &str) -> Option<Vec<u8>> {
-    const MAX_BYTES: usize = 256 * 1024;
+    decode_icon_within(value, 256 * 1024)
+}
+
+pub(crate) fn decode_icon_within(value: &str, limit: usize) -> Option<Vec<u8>> {
     let filtered: String = value
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))
-        .take(MAX_BYTES.div_ceil(3) * 4 + 1)
+        .take(limit.div_ceil(3) * 4 + 1)
         .collect();
     if filtered.is_empty() || !filtered.len().is_multiple_of(4) {
         return None;
     }
-    base64::decode(&filtered).filter(|data| data.len() <= MAX_BYTES)
+    base64::decode(&filtered).filter(|data| data.len() <= limit)
 }
 
 pub(crate) mod icon {

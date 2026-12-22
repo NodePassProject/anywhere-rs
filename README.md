@@ -5,7 +5,7 @@ The Rust libraries of Anywhere for multi-platform.
 | Crate | Entry point |
 | --- | --- |
 | `anywhere-core` | [Models, settings, protocols, DNS and routing](crates/core/src/lib.rs) |
-| `anywhere-data` | [Catalog, subscriptions and updates](crates/data/src/lib.rs) |
+| `anywhere-data` | [Rules for subscriptions, rule sets, modules and routing](crates/data/src/lib.rs) |
 | `anywhere-engine` | [Packet tunnel and forwarding](crates/engine/src/lib.rs) |
 | `anywhere-platform` | [TUN descriptor, packet port and configuration](crates/platform/src/lib.rs) |
 | `anywhere-android` | [UniFFI exports](crates/android/src/lib.rs) and [Android integration](crates/android/README.md) |
@@ -34,6 +34,8 @@ SIGUSR1 reports `tcpBufferedBytes` (unsent and unacknowledged payload plus pendi
 On Windows there is no TUN descriptor. The host app implements [`PacketPort`](crates/platform/src/port.rs) for a Wintun session and starts the tunnel with `TunDevice::start_port`. The device calls `receive` on its own thread: it blocks until packets arrive and returns how many it delivered, or `Ok(0)` once the port is closed. `close` must wake a blocked `receive`. `try_send` never blocks and returns `WouldBlock` while the send ring is full. The device closes the port when it stops or adopts another one, and `wait` returns only after the device has released the port.
 
 The platform's `protect` hook receives a borrowed socket, through `rustix::fd`, to pin outbound sockets to the physical interface; sockets to loopback addresses are never protected. New files inherit the ACL of their directory, so keep the data directory private to the user. UDP flows do not share a source port across peers, because Winsock has no `SO_REUSEPORT`. Build the library crates on Windows with `-p`, because `anywhere-android` and the `anywhere-tun` command are Unix-only.
+
+`anywhere-data` holds the rules for user data and does no I/O. The host app stores the data and downloads with its own HTTP client: it sends a [`DownloadRequest`](crates/data/src/request.rs) without following redirects, passes the status and `Location` header to `next`, and stops when that returns no request.
 
 ## Checks
 

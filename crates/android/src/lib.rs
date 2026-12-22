@@ -1,3 +1,4 @@
+mod data;
 mod descriptor;
 mod fast_cores;
 mod metrics;
@@ -5,18 +6,22 @@ mod network;
 mod records;
 mod tunnel;
 
-use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use anywhere_core::models::{LatencyResult, ProxyConfiguration};
 use anywhere_core::networking::LatencyTester;
 use anywhere_core::networking::transport::{Dialer, set_backlog_hook};
-use anywhere_core::settings::SettingsSnapshot;
-use anywhere_data::{HttpClient, MAX_BODY_BYTES, UpdateError, parse_subscription};
 use network::AndroidPlatform;
 use tokio::runtime::{Builder, Handle, Runtime};
 
+pub use data::{
+    DataError, DownloadRequest, ImportedProfiles, ModuleUpdate, RoutingModule, RoutingRule,
+    RoutingSet, RoutingSources, RuleSetDocument, SubscriptionUpdate, add_subscription,
+    compile_routing, import_profiles, max_download_bytes, module_request, next_request,
+    read_module, read_rule_set, refresh_module, refresh_subscription, request_file_name,
+    rule_set_request, subscription_request, write_rule_set,
+};
 pub use descriptor::TunProvider;
 pub use metrics::{ConnectionMetrics, TrafficCounts, TrafficLedger};
 pub use network::{AndroidNetwork, Resolution};
@@ -33,8 +38,6 @@ pub enum AndroidError {
     Callback { reason: String },
     #[error("tunnel failure: {reason}")]
     Tunnel { reason: String },
-    #[error("{reason}")]
-    Network { reason: String },
 }
 
 impl From<uniffi::UnexpectedUniFFICallbackError> for AndroidError {
@@ -108,43 +111,6 @@ fn invalid(error: impl std::fmt::Display) -> AndroidError {
     }
 }
 
-#[derive(uniffi::Record)]
-pub struct ImportedProfiles {
-    pub name: Option<String>,
-    pub configurations: Vec<String>,
-    pub skipped_count: u64,
-}
-
-impl std::fmt::Debug for ImportedProfiles {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ImportedProfiles")
-            .field("configurations", &self.configurations.len())
-            .field("skipped_count", &self.skipped_count)
-            .finish_non_exhaustive()
-    }
-}
-
-#[uniffi::export]
-pub fn import_profiles(body: Vec<u8>) -> Result<ImportedProfiles, AndroidError> {
-    if body.len() > MAX_BODY_BYTES {
-        return Err(invalid("subscription body too large"));
-    }
-    let mut document = parse_subscription(&body, []).map_err(invalid)?;
-    let name = document.name.take();
-    let skipped_count = document.skipped_count as u64;
-    let configurations = document
-        .into_file_configurations()
-        .iter()
-        .map(serde_json::to_string)
-        .collect::<Result<_, _>>()
-        .map_err(invalid)?;
-    Ok(ImportedProfiles {
-        name,
-        configurations,
-        skipped_count,
-    })
-}
-
 #[uniffi::export]
 pub fn import_share_link(link: String) -> Result<String, AndroidError> {
     let proxy = ProxyConfiguration::from_share_link(&link).map_err(invalid)?;
@@ -196,83 +162,6 @@ pub async fn test_latency(
             LatencyResult::Success(milliseconds) => Latency::Measured { milliseconds },
             LatencyResult::Insecure => Latency::Insecure,
             LatencyResult::Failed | LatencyResult::Testing => Latency::Failed,
-        })
-    })
-    .await
-}
-
-#[derive(uniffi::Record)]
-pub struct FetchedSubscription {
-    pub name: Option<String>,
-    pub configurations: Vec<String>,
-    pub stable_keys: HashMap<String, String>,
-    pub skipped_count: u64,
-    pub upload: Option<i64>,
-    pub download: Option<i64>,
-    pub total: Option<i64>,
-    pub expire: Option<f64>,
-    pub icon_light: Option<Vec<u8>>,
-    pub icon_dark: Option<Vec<u8>>,
-}
-
-impl std::fmt::Debug for FetchedSubscription {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FetchedSubscription")
-            .field("configurations", &self.configurations.len())
-            .field("skipped_count", &self.skipped_count)
-            .finish_non_exhaustive()
-    }
-}
-
-fn fetch_failed(error: UpdateError) -> AndroidError {
-    match error {
-        UpdateError::Import(_) | UpdateError::InvalidUrl => invalid(error),
-        error => AndroidError::Network {
-            reason: error.to_string(),
-        },
-    }
-}
-
-#[uniffi::export(async_runtime = "tokio")]
-pub async fn fetch_subscription(
-    network: Arc<dyn AndroidNetwork>,
-    url: String,
-    settings: String,
-) -> Result<FetchedSubscription, AndroidError> {
-    let settings = if settings.trim().is_empty() {
-        SettingsSnapshot::default()
-    } else {
-        SettingsSnapshot::from_json(&settings).map_err(invalid)?
-    };
-    on_runtime(async move {
-        let client = HttpClient::new(Dialer::new(AndroidPlatform::new(network)));
-        let document = anywhere_data::fetch_subscription(&client, &url, &settings)
-            .await
-            .map_err(fetch_failed)?;
-        let configurations = document
-            .configurations
-            .iter()
-            .map(serde_json::to_string)
-            .collect::<Result<_, _>>()
-            .map_err(invalid)?;
-        let metadata = document.metadata;
-        Ok(FetchedSubscription {
-            name: document.name,
-            configurations,
-            stable_keys: document
-                .stable_keys
-                .into_iter()
-                .map(|(id, key)| (id.to_string(), key))
-                .collect(),
-            skipped_count: document.skipped_count as u64,
-            upload: metadata.upload,
-            download: metadata.download,
-            total: metadata.total,
-            expire: metadata
-                .expire
-                .map(|expire| expire.time_interval_since_reference_date()),
-            icon_light: metadata.icon_light,
-            icon_dark: metadata.icon_dark,
         })
     })
     .await

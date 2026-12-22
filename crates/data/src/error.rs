@@ -1,64 +1,52 @@
-use std::{fmt, io};
+use std::fmt;
 
 use crate::ImportError;
 
-#[derive(Debug)]
-pub enum UpdateError {
-    Storage(io::Error),
-    Network(anywhere_core::Error),
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DataError {
     Import(ImportError),
     InvalidUrl,
     InvalidResponse,
-    ResponseTooLarge,
+    InvalidText,
     HttpStatus(u16),
-    TimedOut,
+    TooManyRedirects,
     TooManyRules,
+    EmptyModule,
+    ModuleTooLarge,
     NotFound,
     StaleUpdate,
+    DuplicateId,
 }
 
-impl fmt::Display for UpdateError {
+impl fmt::Display for DataError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Storage(e) => write!(f, "Data store: {e}"),
-            Self::Network(e) => write!(f, "Download: {e}"),
             Self::Import(e) => e.fmt(f),
             Self::InvalidUrl => f.write_str("Invalid subscription URL"),
             Self::InvalidResponse => f.write_str("Invalid HTTP response"),
-            Self::ResponseTooLarge => f.write_str("Subscription body exceeds the size limit"),
+            Self::InvalidText => f.write_str("The content is not UTF-8 text"),
             Self::HttpStatus(code) => write!(f, "HTTP {code}"),
-            Self::TimedOut => f.write_str("Download timed out"),
+            Self::TooManyRedirects => f.write_str("Too many redirects"),
             Self::TooManyRules => f.write_str("Rule set is too large"),
+            Self::EmptyModule => f.write_str("The module has no rule sets"),
+            Self::ModuleTooLarge => f.write_str("Module is too large"),
             Self::NotFound => f.write_str("No such subscription or rule set"),
             Self::StaleUpdate => f.write_str("The subscription changed during download"),
+            Self::DuplicateId => f.write_str("Duplicate catalog ID"),
         }
     }
 }
 
-impl std::error::Error for UpdateError {
+impl std::error::Error for DataError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Storage(e) => Some(e),
-            Self::Network(e) => Some(e),
             Self::Import(e) => Some(e),
             _ => None,
         }
     }
 }
 
-impl From<io::Error> for UpdateError {
-    fn from(error: io::Error) -> Self {
-        Self::Storage(error)
-    }
-}
-
-impl From<anywhere_core::Error> for UpdateError {
-    fn from(error: anywhere_core::Error) -> Self {
-        Self::Network(error)
-    }
-}
-
-impl From<ImportError> for UpdateError {
+impl From<ImportError> for DataError {
     fn from(error: ImportError) -> Self {
         Self::Import(error)
     }

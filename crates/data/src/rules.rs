@@ -1,11 +1,12 @@
 use std::fmt::Write;
 
-use anywhere_core::networking::routing::{
-    DomainRule, DomainRuleType, RouteTarget, RoutingEntry, RoutingTier,
-};
+use anywhere_core::networking::routing::{DomainRule, DomainRuleType};
 use anywhere_core::utilities::base64;
 
+use crate::DataError;
 use crate::models::decode_icon;
+
+pub const MAX_RULE_COUNT: usize = 200_000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
@@ -26,16 +27,6 @@ impl RuleSetImportRoute {
     }
 }
 
-impl From<RuleSetImportRoute> for RouteTarget {
-    fn from(value: RuleSetImportRoute) -> Self {
-        match value {
-            RuleSetImportRoute::Default => Self::Default,
-            RuleSetImportRoute::Direct => Self::Direct,
-            RuleSetImportRoute::Reject => Self::Reject,
-        }
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RoutingRuleSet {
     pub name: String,
@@ -46,6 +37,15 @@ pub struct RoutingRuleSet {
 }
 
 impl RoutingRuleSet {
+    pub fn read(body: &[u8]) -> Result<Self, DataError> {
+        let text = std::str::from_utf8(body).map_err(|_| DataError::InvalidText)?;
+        let parsed = Self::parse(text.trim_start_matches('\u{feff}'));
+        if parsed.rules.len() > MAX_RULE_COUNT {
+            return Err(DataError::TooManyRules);
+        }
+        Ok(parsed)
+    }
+
     pub fn parse(text: &str) -> Self {
         let mut result = Self::default();
         for line in text.split(['\n', '\r']).map(str::trim) {
@@ -114,14 +114,5 @@ impl RoutingRuleSet {
             .unwrap();
         }
         text
-    }
-
-    pub fn into_entry(self) -> RoutingEntry {
-        RoutingEntry::new(
-            RoutingTier::User,
-            self.routing.into(),
-            self.name,
-            self.rules,
-        )
     }
 }

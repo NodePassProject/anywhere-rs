@@ -1,24 +1,17 @@
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, File, OpenOptions};
-use std::io;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use anywhere_core::models::Outbound;
-use anywhere_core::networking::routing::{DomainRule, RouteTarget, RoutingEntry, RoutingTier};
-use anywhere_core::settings::{
-    SettingsSnapshot, Snapshot, SnapshotStore, owner_only, write_atomic,
-};
+use anywhere_core::networking::dns::DnsUpstream;
+use anywhere_core::networking::routing::DomainRule;
+use anywhere_core::settings::SettingsSnapshot;
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
-use tokio::sync::watch;
 
 use crate::models::icon;
 use crate::{
-    ProxyChain, ProxyConfiguration, ProxyGroup, ProxySelection, Revision, RoutingRuleSet,
-    Subscription, SubscriptionDocument, Timestamp, UpdateError, Uuid,
+    DataError, MAX_RULE_COUNT, ProxyChain, ProxyConfiguration, ProxyGroup, ProxySelection,
+    Revision, RoutingRuleSet, Subscription, SubscriptionDns, SubscriptionDocument, Timestamp, Uuid,
 };
 
-pub const MAX_RULE_COUNT: usize = 200_000;
 const TOMBSTONE_LIFETIME: f64 = 30.0 * 24.0 * 3600.0;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -43,12 +36,12 @@ impl CustomRuleSet {
         &mut self,
         parsed: RoutingRuleSet,
         now: Timestamp,
-    ) -> Result<bool, UpdateError> {
+    ) -> Result<bool, DataError> {
         if self.revision.deleted_at.is_some() {
-            return Err(UpdateError::NotFound);
+            return Err(DataError::NotFound);
         }
         if parsed.rules.len() > MAX_RULE_COUNT {
-            return Err(UpdateError::TooManyRules);
+            return Err(DataError::TooManyRules);
         }
         if self.rules == parsed.rules
             && self.icon_light == parsed.icon_light
@@ -95,47 +88,53 @@ impl<'de, T: DeserializeOwned> Deserialize<'de> for Lenient<T> {
     }
 }
 
-fn skipping_invalid<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+pub(crate) fn skipping_invalid<'de, D: Deserializer<'de>, T: DeserializeOwned>(
     deserializer: D,
 ) -> Result<Vec<T>, D::Error> {
     let items = Vec::<Lenient<T>>::deserialize(deserializer)?;
     Ok(items.into_iter().filter_map(|item| item.0).collect())
 }
 
-impl Snapshot for Catalog {
-    fn validate(&self) -> io::Result<()> {
+#[derive(Clone, Debug, PartialEq)]
+pub struct SubscriptionSource {
+    pub id: Uuid,
+    pub url: String,
+    pub upstream: DnsUpstream,
+    last_update: Option<Timestamp>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RuleSetSource {
+    pub id: Uuid,
+    pub url: String,
+    revision: Revision,
+}
+
+impl Catalog {
+    pub fn validate(&self) -> Result<(), DataError> {
         let mut ids = HashSet::new();
-        let all = self
+        let unique = self
             .configurations
             .iter()
             .map(|p| p.id)
             .chain(self.chains.iter().map(|c| c.id))
             .chain(self.groups.iter().map(|g| g.id))
             .chain(self.subscriptions.iter().map(|s| s.id))
-            .chain(self.custom_rule_sets.iter().map(|r| r.id));
-        for id in all {
-            if !ids.insert(id) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "duplicate catalog ID",
-                ));
-            }
+            .chain(self.custom_rule_sets.iter().map(|r| r.id))
+            .all(|id| ids.insert(id));
+        if !unique {
+            return Err(DataError::DuplicateId);
         }
         if self
             .custom_rule_sets
             .iter()
             .any(|r| r.rules.len() > MAX_RULE_COUNT)
         {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "rule set is too large",
-            ));
+            return Err(DataError::TooManyRules);
         }
         Ok(())
     }
-}
 
-impl Catalog {
     pub fn save_chain(&mut self, mut chain: ProxyChain, now: Timestamp) {
         if let Some(old) = self.chains.iter_mut().find(|c| c.id == chain.id) {
             if old.revision.deleted_at.is_none()
@@ -213,18 +212,85 @@ impl Catalog {
         true
     }
 
-    pub fn refresh_subscription(
+    pub fn subscription_source(&self, id: Uuid) -> Result<SubscriptionSource, DataError> {
+        let sub = self
+            .subscriptions
+            .iter()
+            .find(|s| s.id == id && s.revision.deleted_at.is_none())
+            .ok_or(DataError::NotFound)?;
+        Ok(SubscriptionSource {
+            id,
+            url: sub.url.clone(),
+            upstream: sub.dns.as_ref().map_or_else(
+                || self.settings.subscription_dns_upstream(),
+                SubscriptionDns::upstream,
+            ),
+            last_update: sub.last_update,
+        })
+    }
+
+    pub fn add_subscription(
         &mut self,
-        id: Uuid,
+        url: &str,
+        fallback_name: &str,
         document: SubscriptionDocument,
         now: Timestamp,
-    ) -> Result<Vec<Uuid>, UpdateError> {
+    ) -> Result<Uuid, DataError> {
+        let mut sub = Subscription::new(fallback_name, url.trim());
+        sub.merge(document, &mut self.configurations, now, true)?;
+        let id = sub.id;
+        self.subscriptions.push(sub);
+        Ok(id)
+    }
+
+    pub fn refresh_subscription(
+        &mut self,
+        source: &SubscriptionSource,
+        document: SubscriptionDocument,
+        now: Timestamp,
+    ) -> Result<Vec<Uuid>, DataError> {
         let sub = self
             .subscriptions
             .iter_mut()
-            .find(|s| s.id == id && s.revision.deleted_at.is_none())
-            .ok_or(UpdateError::NotFound)?;
+            .find(|s| s.id == source.id && s.revision.deleted_at.is_none())
+            .ok_or(DataError::NotFound)?;
+        if sub.url != source.url || sub.last_update != source.last_update {
+            return Err(DataError::StaleUpdate);
+        }
         Ok(sub.merge(document, &mut self.configurations, now, true)?)
+    }
+
+    pub fn rule_set_source(&self, id: Uuid) -> Result<RuleSetSource, DataError> {
+        self.custom_rule_sets
+            .iter()
+            .find(|set| set.id == id && set.revision.deleted_at.is_none())
+            .and_then(|set| {
+                Some(RuleSetSource {
+                    id,
+                    url: set.subscription_url.clone()?,
+                    revision: set.revision,
+                })
+            })
+            .ok_or(DataError::NotFound)
+    }
+
+    pub fn refresh_rule_set(
+        &mut self,
+        source: &RuleSetSource,
+        parsed: RoutingRuleSet,
+        now: Timestamp,
+    ) -> Result<bool, DataError> {
+        let current = self
+            .custom_rule_sets
+            .iter_mut()
+            .find(|set| set.id == source.id && set.revision.deleted_at.is_none())
+            .ok_or(DataError::NotFound)?;
+        if current.subscription_url.as_ref() != Some(&source.url)
+            || current.revision != source.revision
+        {
+            return Err(DataError::StaleUpdate);
+        }
+        current.apply_refresh(parsed, now)
     }
 
     pub fn selection(&self) -> ProxySelection {
@@ -286,9 +352,9 @@ impl Catalog {
         fallback_name: &str,
         subscription_url: Option<String>,
         now: Timestamp,
-    ) -> Result<Uuid, UpdateError> {
+    ) -> Result<Uuid, DataError> {
         if parsed.rules.len() > MAX_RULE_COUNT {
-            return Err(UpdateError::TooManyRules);
+            return Err(DataError::TooManyRules);
         }
         let id = Uuid::random();
         if let Some(assignment) = parsed.routing.assignment_id() {
@@ -312,29 +378,6 @@ impl Catalog {
         Ok(id)
     }
 
-    pub fn routing_entries(&self) -> Vec<RoutingEntry> {
-        self.custom_rule_sets
-            .iter()
-            .rev()
-            .filter(|r| r.revision.deleted_at.is_none())
-            .map(|set| {
-                let action = match self
-                    .settings
-                    .rule_set_assignments
-                    .get(&set.id.to_string())
-                    .map(String::as_str)
-                {
-                    Some("DIRECT") => RouteTarget::Direct,
-                    Some("REJECT") => RouteTarget::Reject,
-                    Some("PROXY") => RouteTarget::DefaultProxy,
-                    Some(id) => Uuid::parse(id).map_or(RouteTarget::Default, RouteTarget::Proxy),
-                    None => RouteTarget::Default,
-                };
-                RoutingEntry::new(RoutingTier::User, action, &set.name, set.rules.clone())
-            })
-            .collect()
-    }
-
     pub fn delete_subscription(&mut self, id: Uuid, now: Timestamp) -> bool {
         let Some(sub) = self
             .subscriptions
@@ -346,6 +389,7 @@ impl Catalog {
         sub.url.clear();
         sub.metadata = Default::default();
         sub.last_update = None;
+        sub.dns = None;
         sub.revision.deleted_at = Some(now);
         for config in self
             .configurations
@@ -368,48 +412,6 @@ impl Catalog {
         self.custom_rule_sets
             .retain(|r| keep(r.revision.deleted_at));
     }
-
-    pub fn import_android(directory: &Path, settings: SettingsSnapshot) -> io::Result<Self> {
-        fn load<T: DeserializeOwned>(path: PathBuf) -> io::Result<Vec<T>> {
-            match fs::read(path) {
-                Ok(bytes) => serde_json::from_slice::<Vec<Lenient<T>>>(&bytes)
-                    .map(|items| items.into_iter().filter_map(|item| item.0).collect())
-                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-                Err(e) => Err(e),
-            }
-        }
-        let mut catalog = Self {
-            settings,
-            configurations: load(directory.join("configurations.json"))?,
-            chains: load(directory.join("chains.json"))?,
-            groups: load(directory.join("groups.json"))?,
-            subscriptions: load(directory.join("subscriptions.json"))?,
-            custom_rule_sets: load(directory.join("customRuleSets.json"))?,
-        };
-        catalog.validate()?;
-        catalog.revalidate_selection();
-        Ok(catalog)
-    }
-
-    pub fn export_android(&self, directory: &Path) -> io::Result<()> {
-        fn save(path: PathBuf, value: &impl Serialize) -> io::Result<()> {
-            write_atomic(&path, &serde_json::to_vec(value).map_err(io::Error::other)?)
-        }
-        self.validate()?;
-        save(directory.join("configurations.json"), &self.configurations)?;
-        save(directory.join("chains.json"), &self.chains)?;
-        save(directory.join("groups.json"), &self.groups)?;
-        save(directory.join("subscriptions.json"), &self.subscriptions)?;
-        save(
-            directory.join("customRuleSets.json"),
-            &self.custom_rule_sets,
-        )?;
-        save(
-            directory.join("tunnel-settings.json"),
-            &self.settings.tunnel_settings(),
-        )
-    }
 }
 
 pub(crate) fn redact(config: &mut ProxyConfiguration, now: Timestamp) {
@@ -420,58 +422,4 @@ pub(crate) fn redact(config: &mut ProxyConfiguration, now: Timestamp) {
     config.chain = None;
     config.outbound = Outbound::Socks5(Default::default());
     config.deleted_at = Some(now);
-}
-
-pub fn lock_snapshot(path: &Path) -> io::Result<File> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let mut name = path.as_os_str().to_owned();
-    name.push(".lock");
-    let file = owner_only(
-        OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true),
-    )
-    .open(name)?;
-    file.lock()?;
-    Ok(file)
-}
-
-#[derive(Clone, Debug)]
-pub struct DataStore(SnapshotStore<Catalog>);
-
-impl DataStore {
-    pub fn open(path: impl Into<PathBuf>) -> io::Result<Self> {
-        SnapshotStore::open_with_lock(path, lock_snapshot).map(Self)
-    }
-
-    pub fn memory() -> Self {
-        Self(SnapshotStore::memory(Catalog::default()))
-    }
-
-    pub fn snapshot(&self) -> Arc<Catalog> {
-        self.0.snapshot()
-    }
-
-    pub fn subscribe(&self) -> watch::Receiver<Arc<Catalog>> {
-        self.0.subscribe()
-    }
-
-    pub fn reload(&self) -> io::Result<bool> {
-        self.0.reload()
-    }
-
-    pub fn update<R>(
-        &self,
-        apply: impl FnOnce(&mut Catalog) -> Result<R, UpdateError>,
-    ) -> Result<R, UpdateError> {
-        self.0.try_update(|catalog| {
-            let result = apply(catalog)?;
-            catalog.revalidate_selection();
-            Ok(result)
-        })
-    }
 }

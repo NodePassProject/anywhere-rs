@@ -58,7 +58,7 @@ pub enum QuicPolicy {
 #[serde(rename_all = "lowercase")]
 pub enum DnsMode {
     #[default]
-    Default,
+    System,
     #[serde(alias = "plain")]
     Udp,
     Doh,
@@ -68,7 +68,7 @@ pub enum DnsMode {
 impl DnsMode {
     pub fn upstream(self, udp_server: &str, doh_url: &str) -> DnsUpstream {
         match self {
-            Self::Default => DnsUpstream::System,
+            Self::System => DnsUpstream::System,
             Self::Udp => DnsUpstream::parse_udp(udp_server)
                 .unwrap_or_else(|| DnsUpstream::Udp(([1, 1, 1, 1], 53).into())),
             Self::Doh => DnsUpstream::parse_doh(doh_url)
@@ -191,13 +191,13 @@ impl Default for TunnelSettings {
             cellular_proxy_mode: None,
             ssid_proxy_modes: BTreeMap::new(),
             gateway_detection_enabled: false,
-            proxy_dns_mode: DnsMode::Default,
+            proxy_dns_mode: DnsMode::System,
             proxy_dns_udp_server: DEFAULT_DNS_UDP_SERVER.into(),
             proxy_dns_doh_url: DEFAULT_DNS_DOH_URL.into(),
-            ech_dns_mode: DnsMode::Default,
+            ech_dns_mode: DnsMode::System,
             ech_dns_udp_server: DEFAULT_DNS_UDP_SERVER.into(),
             ech_dns_doh_url: DEFAULT_DNS_DOH_URL.into(),
-            local_request_dns_mode: DnsMode::Default,
+            local_request_dns_mode: DnsMode::System,
             local_request_dns_udp_server: DEFAULT_DNS_UDP_SERVER.into(),
             local_request_dns_doh_url: DEFAULT_DNS_DOH_URL.into(),
             host_mappings: Vec::new(),
