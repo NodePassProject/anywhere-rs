@@ -26,6 +26,8 @@ pub struct UdpDiagnostics {
     pub recvmmsg_calls: u64,
     pub send_batch_error: Option<i32>,
     pub receive_batch_error: Option<i32>,
+    pub gso_calls: u64,
+    pub gso_error: Option<i32>,
 }
 
 #[derive(Debug, Default)]
@@ -349,6 +351,8 @@ fn open(
         recvmmsg_calls: 0,
         send_batch_error: None,
         receive_batch_error: None,
+        gso_calls: 0,
+        gso_error: None,
     };
     if let Some(bindings) = shared {
         bindings.port = local_addr.port();
