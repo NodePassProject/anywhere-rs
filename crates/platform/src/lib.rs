@@ -7,12 +7,14 @@ mod virtio;
 
 use std::collections::VecDeque;
 use std::io;
+use std::net::SocketAddr;
 #[cfg(unix)]
 use std::os::fd::{BorrowedFd, OwnedFd};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+use anywhere_core::networking::dns::SyntheticAddressPool;
 use anywhere_core::networking::transport::{ConnectionMetrics, Dialer, TrafficLedger};
 use anywhere_core::utilities::log_buffer::LogBuffer;
 use anywhere_engine::{
@@ -20,6 +22,7 @@ use anywhere_engine::{
 };
 #[cfg(unix)]
 use tokio::io::unix::AsyncFd;
+use tokio::net::TcpStream;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep_until};
@@ -37,6 +40,7 @@ enum Command {
     Switch(Option<Dialer>, Box<TunnelConfig>, Reply<()>),
     Update(Box<TunnelConfig>, Reply<()>),
     Adopt(Link, Reply<()>),
+    Accept(TcpStream, SocketAddr, Reply<()>),
     PathChanged(Reply<()>),
     Stats(Reply<TunnelStats>),
     TcpBuffered(Reply<usize>),
@@ -55,6 +59,7 @@ pub struct TunDevice {
     traffic: TrafficLedger,
     logs: LogBuffer,
     throughput_test: ThroughputTest,
+    synthetic: Option<SyntheticAddressPool>,
 }
 
 #[derive(Clone, Copy)]
@@ -173,6 +178,7 @@ impl TunDevice {
         let traffic = tunnel.traffic_ledger().clone();
         let logs = tunnel.logs().clone();
         let throughput_test = tunnel.throughput_test().clone();
+        let synthetic = tunnel.synthetic_pool().cloned();
         let (commands, receiver) = mpsc::channel(32);
         let (cancel, cancelled) = watch::channel(false);
         let (done, completion) = watch::channel(None);
@@ -198,6 +204,7 @@ impl TunDevice {
             traffic,
             logs,
             throughput_test,
+            synthetic,
         })
     }
 
@@ -274,6 +281,11 @@ impl TunDevice {
             .await
     }
 
+    pub async fn accept(&self, stream: TcpStream, destination: SocketAddr) -> io::Result<()> {
+        self.request(|reply| Command::Accept(stream, destination, reply))
+            .await
+    }
+
     pub async fn path_changed(&self) -> io::Result<()> {
         self.request(Command::PathChanged).await
     }
@@ -308,6 +320,10 @@ impl TunDevice {
 
     pub fn throughput_test(&self) -> &ThroughputTest {
         &self.throughput_test
+    }
+
+    pub fn synthetic_pool(&self) -> Option<&SyntheticAddressPool> {
+        self.synthetic.as_ref()
     }
 
     pub async fn active_flows(&self) -> io::Result<Vec<FlowReport>> {
@@ -452,6 +468,9 @@ async fn receive(
                         })
                     };
                     let _ = reply.send(result);
+                }
+                Some(Command::Accept(stream, destination, reply)) => {
+                    let _ = reply.send(tunnel.accept(stream, destination));
                 }
                 Some(Command::PathChanged(reply)) => {
                     let _ = reply.send(tunnel.path_changed().await);

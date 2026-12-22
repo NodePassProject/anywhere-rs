@@ -1,18 +1,32 @@
 use std::env;
 use std::fs;
 use std::io;
+use std::net::SocketAddr;
 use std::os::fd::AsFd;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
 
 use anywhere_core::networking::transport::{Dialer, SystemPlatform};
 use anywhere_engine::TunnelConfig;
 use anywhere_platform::{TunDevice, TunnelProfile};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::time::sleep;
 
-const USAGE: &str = "Usage: anywhere-tun (--direct | --proxy FILE) [--settings FILE] [--network FILE] [--routing FILE] [--tun-name NAME] [--vnet-hdr]\n\
+use super::datagrams::Datagrams;
+use super::socks;
+#[cfg(target_os = "linux")]
+use super::tproxy;
+
+const ACCEPT_RETRY: Duration = Duration::from_millis(100);
+
+const USAGE: &str = "Usage: anywhere-tun (--direct | --proxy FILE) [--settings FILE] [--network FILE] [--routing FILE] [--tun-name NAME] [--vnet-hdr] [--tproxy ADDRESS:PORT] [--socks ADDRESS:PORT]\n\
     stdin: configured read/write TUN file descriptor (raw IP, no PI)\n\
     --tun-name: configured Linux TUN interface to open instead of stdin\n\
     --vnet-hdr: virtio header before each Linux TUN packet\n\
+    --tproxy: Linux transparent TCP and UDP listener to use instead of a TUN\n\
+    --socks: SOCKS5 listener to use instead of a TUN\n\
     --proxy: ProxyConfiguration JSON; --settings: TunnelSettings JSON\n\
     --network: NetworkContext JSON; --routing: ARB1 or ARB2 payload\n\
     Configure routes and exclude the process's own outbound traffic before starting.\n\
@@ -27,6 +41,8 @@ struct Files {
     routing: Option<PathBuf>,
     interface: Option<String>,
     virtio_header: bool,
+    tproxy: Option<SocketAddr>,
+    socks: Option<SocketAddr>,
 }
 
 impl Files {
@@ -51,6 +67,19 @@ impl Files {
                     files.virtio_header = true;
                     continue;
                 }
+                Some(name @ ("--tproxy" | "--socks")) => {
+                    let listener = match name {
+                        "--tproxy" => &mut files.tproxy,
+                        _ => &mut files.socks,
+                    };
+                    let address = args.next().ok_or_else(invalid)?;
+                    let address = address.to_str().and_then(|address| address.parse().ok());
+                    if listener.is_some() || address.is_none() {
+                        return Err(invalid());
+                    }
+                    *listener = address;
+                    continue;
+                }
                 Some("--proxy") => &mut files.proxy,
                 Some("--settings") => &mut files.settings,
                 Some("--network") => &mut files.network,
@@ -62,10 +91,15 @@ impl Files {
             }
             *field = Some(args.next().ok_or_else(invalid)?.into());
         }
-        if direct == files.proxy.is_some() {
+        let tun = files.interface.is_some() || files.virtio_header;
+        if direct == files.proxy.is_some() || (files.listens() && tun) {
             return Err(invalid());
         }
         Ok(Some(files))
+    }
+
+    fn listens(&self) -> bool {
+        self.tproxy.is_some() || self.socks.is_some()
     }
 
     async fn load(&self) -> io::Result<(TunnelProfile, TunnelConfig)> {
@@ -133,6 +167,34 @@ fn start(files: &Files, dialer: Dialer, config: TunnelConfig) -> io::Result<TunD
     TunDevice::start_borrowed(io::stdin().as_fd(), dialer, config)
 }
 
+async fn listen(files: &Files, dialer: Dialer, config: TunnelConfig) -> io::Result<TunDevice> {
+    let datagrams = Arc::new(Datagrams::new());
+    let device = TunDevice::start_port(datagrams.clone(), dialer, config)?;
+    if let Some(address) = files.tproxy {
+        #[cfg(target_os = "linux")]
+        tproxy::listen(address, device.clone(), datagrams.clone())?;
+        #[cfg(not(target_os = "linux"))]
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!("--tproxy {address} needs Linux"),
+        ));
+    }
+    if let Some(address) = files.socks {
+        let listener = TcpListener::bind(address).await?;
+        tokio::spawn(socks::serve(listener, device.clone(), datagrams));
+    }
+    Ok(device)
+}
+
+pub(super) async fn accept(listener: &TcpListener) -> (TcpStream, SocketAddr) {
+    loop {
+        match listener.accept().await {
+            Ok(accepted) => return accepted,
+            Err(_) => sleep(ACCEPT_RETRY).await,
+        }
+    }
+}
+
 #[tokio::main(flavor = "multi_thread", worker_threads = 4)]
 pub(super) async fn main() -> io::Result<()> {
     let Some(files) = Files::parse()? else {
@@ -146,7 +208,11 @@ pub(super) async fn main() -> io::Result<()> {
     let mut network = signal(SignalKind::user_defined2())?;
     let (mut profile, config) = files.load().await?;
     let (mut dialer, mut resolvers) = profile.tunnel_dialer(SystemPlatform);
-    let device = start(&files, dialer.clone(), config)?;
+    let device = if files.listens() {
+        listen(&files, dialer.clone(), config).await?
+    } else {
+        start(&files, dialer.clone(), config)?
+    };
     loop {
         tokio::select! {
             result = device.wait() => return result,

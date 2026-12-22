@@ -10,12 +10,14 @@ description = "TUN device driver and Linux entry point for Anywhere"
 [dependencies]
 anywhere-core.workspace = true
 anywhere-engine.workspace = true
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs", "net"] }
 serde_json = "1"
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 anywhere-ioctl.workspace = true
+nix = { version = "0.32", default-features = false, features = ["net", "socket", "uio"] }
+socket2 = { version = "0.6", features = ["all"] }
 
 [lints]
 workspace = true

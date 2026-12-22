@@ -21,12 +21,11 @@ use anywhere_core::utilities::log_buffer::{LogEntry, LogLevel};
 use anywhere_core::{
     AnywhereError, DnsError, Error, LogScope, Result, TransportError, TransportOperation,
 };
-use anywhere_ip::{
-    ConnectionError, PendingConnection, TcpStream, Unreachable, Verdict as Admission,
-};
+use anywhere_ip::{ConnectionError, TcpStream, Unreachable, Verdict as Admission};
 use bytes::Bytes;
 use tokio::time::timeout;
 
+use crate::inbound::{Inbound, Pending};
 use crate::journal::{Meter, now};
 use crate::output::Output;
 use crate::sniff::{self, Detection};
@@ -37,7 +36,6 @@ use crate::{
 
 const REJECTED_IP_LIMIT: usize = 4096;
 pub(crate) const PRESSURE_LOG_INTERVAL: Duration = Duration::from_secs(5);
-const TLS_ALERT: [u8; 7] = [0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x31];
 const DOWNLOAD_FILL_LIMIT: usize = 128 * 1024;
 const MIN_SEGMENT: usize = 536;
 
@@ -112,6 +110,7 @@ pub(crate) struct Relay {
     shadowsocks: shadowsocks::Pool,
     rejected: Mutex<RejectedIps>,
     tcp_connections: AtomicUsize,
+    socket_connections: AtomicUsize,
     tcp_pressure: Throttle,
     stopping: AtomicBool,
 }
@@ -163,6 +162,7 @@ impl Relay {
             shadowsocks: shadowsocks::Pool::default(),
             rejected: Mutex::default(),
             tcp_connections: AtomicUsize::new(0),
+            socket_connections: AtomicUsize::new(0),
             tcp_pressure: Throttle::default(),
             stopping: AtomicBool::new(false),
         }
@@ -425,7 +425,7 @@ impl Relay {
         Admission::Accept
     }
 
-    pub fn accept(&self, pending: PendingConnection) -> Option<(TcpStream, Target)> {
+    pub fn accept(&self, pending: Pending) -> Option<(Inbound, Target)> {
         let destination = pending.destination();
         let ip = destination.ip();
         if ThroughputTest::serves(ip) {
@@ -749,26 +749,33 @@ impl Relay {
         })
     }
 
-    pub async fn tcp(&self, stream: TcpStream, target: Target) {
-        let stream = Arc::new(stream);
+    pub fn socket_count(&self) -> usize {
+        self.socket_connections.load(Relaxed)
+    }
+
+    pub async fn tcp(&self, stream: Inbound, target: Target) {
         let flow = Flow {
             command: ProxyEndpointCommand::Tcp,
             source: stream.source(),
             destination: stream.destination(),
         };
         let _counted = Counted::new(&self.tcp_connections);
+        let _socket =
+            matches!(stream, Inbound::Socket(_)).then(|| Counted::new(&self.socket_connections));
         let meter = self
             .output
             .journal
             .start(flow, Protocol::Tcp, self.config().tcp_idle_timeout);
-        meter.attach(&stream);
+        if let Inbound::Stack(stream) = &stream {
+            meter.attach(stream);
+        }
         tokio::select! {
             () = meter.cancelled() => stream.abort(),
             () = self.tcp_inner(&stream, flow, target, &meter) => (),
         }
     }
 
-    async fn tcp_inner(&self, stream: &TcpStream, flow: Flow, target: Target, meter: &Meter<'_>) {
+    async fn tcp_inner(&self, stream: &Inbound, flow: Flow, target: Target, meter: &Meter<'_>) {
         let mut seed = Vec::new();
         let detection = if self.config().sniffing && !target.domain && !target.pinned {
             sniff::tcp(stream, &mut seed).await
@@ -832,10 +839,9 @@ impl Relay {
                     AnywhereError::Dns(DnsError::ResolutionFailed { .. })
                 ) =>
             {
-                if seed.starts_with(&[0x16, 0x03]) {
-                    let _ = stream.try_send(&TLS_ALERT);
-                }
-                stream.close_discarding_received();
+                stream
+                    .fail_resolution(seed.starts_with(&[0x16, 0x03]))
+                    .await;
                 return;
             }
             Err(_) => {
@@ -875,6 +881,14 @@ impl Relay {
             }
         };
         let download = async {
+            let stream = match stream {
+                Inbound::Stack(stream) => stream,
+                Inbound::Socket(socket) => {
+                    return self
+                        .download_to_socket(&remote, &socket.transport, &endpoint, meter)
+                        .await;
+                }
+            };
             if let Connection::Tcp(socket) = &remote {
                 return self.fill_download(socket, stream, &endpoint, meter).await;
             }
@@ -954,7 +968,7 @@ impl Relay {
             }
         };
         if clean {
-            stream.shutdown_write();
+            stream.finish();
             meter.finish(FlowState::Closed);
         } else {
             stream.abort();
@@ -976,6 +990,35 @@ impl From<ConnectionError> for Fill {
 }
 
 impl Relay {
+    async fn download_to_socket(
+        &self,
+        remote: &Connection,
+        client: &TcpTransport,
+        endpoint: &str,
+        meter: &Meter<'_>,
+    ) -> bool {
+        loop {
+            let data = match remote.receive().await {
+                Ok(Some(data)) => data,
+                Ok(None) => {
+                    return client.shutdown_write().is_ok();
+                }
+                Err(error) => {
+                    self.report_failure(LogScope::TCP, "Receive failed", endpoint, &error, meter);
+                    return false;
+                }
+            };
+            if client.send_slice(&data).await.is_err() {
+                return false;
+            }
+            self.output
+                .stats
+                .downloaded
+                .fetch_add(data.len() as u64, Relaxed);
+            meter.download(data.len());
+        }
+    }
+
     async fn fill_download(
         &self,
         socket: &TcpTransport,

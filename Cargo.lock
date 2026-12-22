@@ -145,8 +145,10 @@ dependencies = [
  "anywhere-core",
  "anywhere-engine",
  "anywhere-ioctl",
+ "nix",
  "rustix",
  "serde_json",
+ "socket2",
  "tokio",
 ]
 

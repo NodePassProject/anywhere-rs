@@ -12,10 +12,12 @@ use anywhere_core::networking::transport::{
 };
 use anywhere_core::utilities::log_buffer::{LogBuffer, LogEntry, LogLevel};
 use anywhere_ip::{Handler, InboundDatagram, PendingConnection, Stack, Verdict};
+use tokio::net::TcpStream;
 use tokio::runtime::Handle;
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::task::{self, JoinHandle, JoinSet};
 
+use crate::inbound::{Pending, Socket};
 use crate::journal::{FlowReport, now};
 use crate::output::Output;
 use crate::relay::{PRESSURE_LOG_INTERVAL, Relay, Throttle};
@@ -63,6 +65,23 @@ impl Tunnel {
         config
     }
 
+    pub fn synthetic_pool(&self) -> Option<&SyntheticAddressPool> {
+        self.synthetic.as_ref()
+    }
+
+    pub fn accept(&self, stream: TcpStream, destination: SocketAddr) -> io::Result<()> {
+        let run = self.run.as_ref().ok_or_else(closed)?;
+        let pending = Pending::Socket(Socket::new(stream, destination)?);
+        if matches!(
+            run.relay.admit_syn(pending.source(), destination),
+            Verdict::Accept
+        ) && run.sockets.try_send(pending).is_err()
+        {
+            self.output.stats.failed.fetch_add(1, Relaxed);
+        }
+        Ok(())
+    }
+
     pub fn input(&self, packet: &[u8]) {
         if let Some(run) = &self.run {
             run.stack.input(packet);
@@ -83,9 +102,9 @@ impl Tunnel {
 
     pub fn stats(&self) -> TunnelStats {
         self.output.stats.snapshot(
-            self.run
-                .as_ref()
-                .map_or(0, |run| run.stack.active_connection_count()),
+            self.run.as_ref().map_or(0, |run| {
+                run.stack.active_connection_count() + run.relay.socket_count()
+            }),
             self.output.backlog(),
         )
     }
@@ -221,6 +240,7 @@ struct Run {
     relay: Arc<Relay>,
     client: ProxyClient,
     stack: Arc<Stack>,
+    sockets: mpsc::Sender<Pending>,
     timer: Option<thread::JoinHandle<()>>,
     worker: Option<JoinHandle<()>>,
     stop: Option<oneshot::Sender<()>>,
@@ -239,6 +259,7 @@ impl Run {
         let (udp, datagrams) = mpsc::channel(256);
         let relay = Arc::new(Relay::new(dialer, config.clone(), output.clone()));
         log_unresolved(&output, &config);
+        let sockets = tcp.clone();
         let ingress = Ingress {
             relay: relay.clone(),
             budget: Arc::new(Semaphore::new(config.udp_buffer_budget)),
@@ -259,6 +280,7 @@ impl Run {
             relay,
             client,
             stack,
+            sockets,
             timer: Some(timer),
             worker: Some(worker),
             stop: Some(stop),
@@ -294,7 +316,7 @@ struct Ingress {
     relay: Arc<Relay>,
     budget: Arc<Semaphore>,
     budget_warning: Throttle,
-    tcp: mpsc::Sender<PendingConnection>,
+    tcp: mpsc::Sender<Pending>,
     udp: mpsc::Sender<Vec<Datagram>>,
 }
 
@@ -308,7 +330,7 @@ impl Handler for Ingress {
     }
 
     fn accept(&self, connection: PendingConnection) {
-        if self.tcp.try_send(connection).is_err() {
+        if self.tcp.try_send(Pending::Stack(connection)).is_err() {
             self.relay.output.stats.failed.fetch_add(1, Relaxed);
         }
     }
@@ -351,7 +373,7 @@ fn log_unresolved(output: &Output, config: &TunnelConfig) {
 
 async fn dispatch(
     relay: Arc<Relay>,
-    mut accepts: mpsc::Receiver<PendingConnection>,
+    mut accepts: mpsc::Receiver<Pending>,
     mut datagrams: mpsc::Receiver<Vec<Datagram>>,
     mut stopped: oneshot::Receiver<()>,
 ) {

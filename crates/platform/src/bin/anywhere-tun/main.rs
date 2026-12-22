@@ -1,4 +1,10 @@
 #[cfg(unix)]
+mod datagrams;
+#[cfg(unix)]
+mod socks;
+#[cfg(target_os = "linux")]
+mod tproxy;
+#[cfg(unix)]
 mod unix;
 
 #[cfg(unix)]

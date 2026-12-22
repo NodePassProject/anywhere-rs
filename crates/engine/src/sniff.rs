@@ -1,9 +1,10 @@
 use std::time::Duration;
 
 use anywhere_core::networking::dns::normalized_host;
-use anywhere_ip::TcpStream;
 use anywhere_quic::{ConnectionId, InitialPeek};
 use tokio::time::timeout;
+
+use crate::inbound::Inbound;
 
 pub(crate) const LIMIT: usize = 8192;
 pub(crate) const DEADLINE: Duration = Duration::from_millis(500);
@@ -33,7 +34,7 @@ impl Detection {
     }
 }
 
-pub(crate) async fn tcp(stream: &TcpStream, seed: &mut Vec<u8>) -> Detection {
+pub(crate) async fn tcp(stream: &Inbound, seed: &mut Vec<u8>) -> Detection {
     timeout(DEADLINE, async {
         while let Ok(Some(bytes)) = stream.receive().await {
             if seed.is_empty() {

@@ -1,4 +1,5 @@
 mod config;
+mod inbound;
 mod journal;
 mod output;
 mod policy;

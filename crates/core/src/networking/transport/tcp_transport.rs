@@ -160,8 +160,13 @@ impl TcpTransport {
     }
 
     pub fn new(stream: TcpStream, endpoint: String) -> Self {
-        let cancellation = Arc::new(Cancellation::default());
-        let path = Enrollment::new(stream.local_addr(), &cancellation);
+        let local = stream.local_addr();
+        let mut transport = Self::unenrolled(stream, endpoint);
+        transport._path = Enrollment::new(local, &transport.cancellation);
+        transport
+    }
+
+    fn unenrolled(stream: TcpStream, endpoint: String) -> Self {
         Self {
             endpoint,
             state: Mutex::new(State {
@@ -173,9 +178,22 @@ impl TcpTransport {
             send_turn: tokio::sync::Mutex::new(()),
             reader: tokio::sync::Mutex::default(),
             handshake_rtt: Duration::ZERO,
-            cancellation,
-            _path: path,
+            cancellation: Arc::default(),
+            _path: None,
         }
+    }
+
+    pub fn accepted(stream: TcpStream, endpoint: String) -> io::Result<Self> {
+        stream.set_nodelay(true)?;
+        SockRef::from(&stream).set_linger(Some(Duration::ZERO))?;
+        Ok(Self::unenrolled(stream, endpoint))
+    }
+
+    pub fn finish(&self) {
+        if let Ok(stream) = self.active() {
+            let _ = SockRef::from(&*stream).set_linger(None);
+        }
+        let _ = self.shutdown_write();
     }
 
     pub fn endpoint_description(&self) -> &str {
