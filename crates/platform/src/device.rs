@@ -13,6 +13,7 @@ use tokio::io::unix::{AsyncFd, AsyncFdReadyGuard};
 use super::{BATCH, Format};
 
 const MAX_PACKET: usize = u16::MAX as usize + 40;
+const BACKLOG_BYTES: usize = 64 * 1024;
 
 impl Format {
     fn prefix(self) -> usize {
@@ -113,7 +114,7 @@ impl Ingress {
                 "Unsupported virtio frame",
             ));
         }
-        if count == BATCH {
+        if count == BATCH || ends[count] >= BACKLOG_BYTES {
             note_backlog();
         }
         if count != 0 {

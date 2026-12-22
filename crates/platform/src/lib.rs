@@ -10,7 +10,6 @@ use std::io;
 #[cfg(unix)]
 use std::os::fd::{BorrowedFd, OwnedFd};
 use std::sync::Arc;
-use std::thread;
 use std::time::Duration;
 
 use anywhere_core::networking::transport::{ConnectionMetrics, Dialer, TrafficLedger};
@@ -22,6 +21,7 @@ use anywhere_engine::{
 use tokio::io::unix::AsyncFd;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task;
 use tokio::time::{Instant, sleep_until};
 
 pub use port::PacketPort;
@@ -29,6 +29,8 @@ pub use profile::{ResolverHandle, TunnelProfile};
 
 const RESTART_INTERVAL: Duration = Duration::from_secs(2);
 const BATCH: usize = 32;
+#[cfg(target_os = "android")]
+const WRITER_NICE: i32 = -16;
 
 type Reply<T> = oneshot::Sender<io::Result<T>>;
 type Completion = Option<Result<(), Arc<io::Error>>>;
@@ -345,11 +347,14 @@ async fn run(
     let (egress, orders) = mpsc::unbounded_channel();
     let (finished, mut transmitter) = oneshot::channel();
     let runtime = Handle::current();
-    thread::Builder::new()
-        .name("anywhere-tun-writer".into())
-        .spawn(move || {
-            let _ = finished.send(runtime.block_on(transmit(writer, output, orders)));
-        })?;
+    task::spawn_blocking(move || {
+        #[cfg(target_os = "android")]
+        let _ = rustix::process::setpriority_process(None, WRITER_NICE);
+        let result = runtime.block_on(transmit(writer, output, orders));
+        #[cfg(target_os = "android")]
+        let _ = rustix::process::setpriority_process(None, 0);
+        let _ = finished.send(result);
+    });
     let result = receive(reader, tunnel, &egress, &mut transmitter, commands, cancel).await;
     drop(egress);
     if !transmitter.is_terminated() {
