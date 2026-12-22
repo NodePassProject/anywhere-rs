@@ -4,7 +4,7 @@ use std::io;
 use std::os::fd::AsFd;
 use std::path::PathBuf;
 
-use anywhere_core::networking::transport::SystemPlatform;
+use anywhere_core::networking::transport::{Dialer, SystemPlatform};
 use anywhere_engine::TunnelConfig;
 use anywhere_platform::{TunDevice, TunnelProfile};
 use tokio::signal::unix::{SignalKind, signal};
@@ -12,7 +12,7 @@ use tokio::signal::unix::{SignalKind, signal};
 const USAGE: &str = "Usage: anywhere-tun (--direct | --proxy FILE) [--settings FILE] [--network FILE] [--routing FILE] [--tun-name NAME] [--vnet-hdr]\n\
     stdin: configured read/write TUN file descriptor (raw IP, no PI)\n\
     --tun-name: configured Linux TUN interface to open instead of stdin\n\
-    --vnet-hdr: virtio header before each Linux TUN packet\n\
+    --vnet-hdr: 10-byte virtio header before each packet (Linux)\n\
     --proxy: ProxyConfiguration JSON; --settings: TunnelSettings JSON\n\
     --network: NetworkContext JSON; --routing: ARB1 or ARB2 payload\n\
     Configure routes and exclude the process's own outbound traffic before starting.\n\
@@ -109,6 +109,30 @@ impl Files {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn start(files: &Files, dialer: Dialer, config: TunnelConfig) -> io::Result<TunDevice> {
+    let fd = match &files.interface {
+        Some(name) => anywhere_ioctl::tun::open(name, files.virtio_header)?,
+        None => io::stdin().as_fd().try_clone_to_owned()?,
+    };
+    if files.virtio_header {
+        TunDevice::start_virtio(fd, dialer, config)
+    } else {
+        TunDevice::start(fd, dialer, config)
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn start(files: &Files, dialer: Dialer, config: TunnelConfig) -> io::Result<TunDevice> {
+    if files.interface.is_some() || files.virtio_header {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "--tun-name and --vnet-hdr need Linux",
+        ));
+    }
+    TunDevice::start_borrowed(io::stdin().as_fd(), dialer, config)
+}
+
 #[tokio::main(flavor = "multi_thread", worker_threads = 4)]
 pub(super) async fn main() -> io::Result<()> {
     let Some(files) = Files::parse()? else {
@@ -122,38 +146,7 @@ pub(super) async fn main() -> io::Result<()> {
     let mut network = signal(SignalKind::user_defined2())?;
     let (mut profile, config) = files.load().await?;
     let (mut dialer, mut resolvers) = profile.tunnel_dialer(SystemPlatform);
-    let device = match &files.interface {
-        #[cfg(target_os = "linux")]
-        Some(name) => {
-            let fd = anywhere_ioctl::tun::open(name, files.virtio_header)?;
-            if files.virtio_header {
-                TunDevice::start_virtio(fd, dialer.clone(), config)?
-            } else {
-                TunDevice::start(fd, dialer.clone(), config)?
-            }
-        }
-        #[cfg(target_os = "linux")]
-        None if files.virtio_header => TunDevice::start_virtio(
-            io::stdin().as_fd().try_clone_to_owned()?,
-            dialer.clone(),
-            config,
-        )?,
-        #[cfg(not(target_os = "linux"))]
-        _ if files.virtio_header => {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "--vnet-hdr needs Linux",
-            ));
-        }
-        #[cfg(not(target_os = "linux"))]
-        Some(_) => {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "--tun-name needs Linux",
-            ));
-        }
-        None => TunDevice::start_borrowed(io::stdin().as_fd(), dialer.clone(), config)?,
-    };
+    let device = start(&files, dialer.clone(), config)?;
     loop {
         tokio::select! {
             result = device.wait() => return result,

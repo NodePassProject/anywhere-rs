@@ -1,15 +1,20 @@
-use std::ffi::c_int;
+use std::ffi::{c_int, c_uint};
 use std::fs::OpenOptions;
 use std::io;
 use std::os::fd::OwnedFd;
 
-use rustix::ioctl::{Opcode, Setter, Updater, ioctl, opcode};
+use rustix::ioctl::{IntegerSetter, Opcode, Setter, Updater, ioctl, opcode};
 
 const IFNAMSIZ: usize = 16;
 const IFF_TUN: i16 = 0x0001;
 const IFF_NO_PI: i16 = 0x1000;
 const IFF_VNET_HDR: i16 = 0x4000;
+const TUN_F_CSUM: usize = 0x01;
+const TUN_F_TSO4: usize = 0x02;
+const TUN_F_TSO6: usize = 0x04;
+const VIRTIO_HEADER_LEN: c_int = 10;
 const TUNSETIFF: Opcode = opcode::write::<c_int>(b'T', 202);
+const TUNSETOFFLOAD: Opcode = opcode::write::<c_uint>(b'T', 208);
 const TUNSETVNETHDRSZ: Opcode = opcode::write::<c_int>(b'T', 216);
 
 #[repr(C)]
@@ -30,20 +35,26 @@ pub fn open(name: &str, virtio_header: bool) -> io::Result<OwnedFd> {
         .read(true)
         .write(true)
         .open("/dev/net/tun")?;
+    let (header, offload) = if virtio_header {
+        (IFF_VNET_HDR, TUN_F_CSUM | TUN_F_TSO4 | TUN_F_TSO6)
+    } else {
+        (0, 0)
+    };
     let mut request = InterfaceRequest {
         name: [0; IFNAMSIZ],
-        flags: IFF_TUN | IFF_NO_PI,
+        flags: IFF_TUN | IFF_NO_PI | header,
         padding: [0; 22],
     };
-    if virtio_header {
-        request.flags |= IFF_VNET_HDR;
-    }
     request.name[..name.len()].copy_from_slice(name.as_bytes());
     unsafe {
         ioctl(&file, Updater::<TUNSETIFF, _>::new(&mut request))?;
         if virtio_header {
-            ioctl(&file, Setter::<TUNSETVNETHDRSZ, c_int>::new(10))?;
+            ioctl(
+                &file,
+                Setter::<TUNSETVNETHDRSZ, c_int>::new(VIRTIO_HEADER_LEN),
+            )?;
         }
+        ioctl(&file, IntegerSetter::<TUNSETOFFLOAD>::new_usize(offload))?;
     }
     Ok(file.into())
 }

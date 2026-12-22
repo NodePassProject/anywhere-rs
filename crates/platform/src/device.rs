@@ -3,6 +3,8 @@ use std::io;
 use std::os::fd::OwnedFd;
 
 use anywhere_core::networking::transport::note_backlog;
+use anywhere_core::utilities::log_buffer::{LogEntry, LogLevel};
+use anywhere_core::utilities::log_scope::LogScope;
 use anywhere_engine::{OutboundPacket, Tunnel};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::io::{read, write};
@@ -17,7 +19,15 @@ impl Format {
         match self {
             Self::Raw => 0,
             #[cfg(target_os = "linux")]
-            Self::Virtio => super::virtio::HEADER_LENGTH,
+            Self::Virtio => super::virtio::HEADER_LEN,
+        }
+    }
+
+    fn accepts(self, frame: &[u8]) -> bool {
+        match self {
+            Self::Raw => !frame.is_empty(),
+            #[cfg(target_os = "linux")]
+            Self::Virtio => super::virtio::is_supported(frame),
         }
     }
 }
@@ -67,8 +77,12 @@ impl Ingress {
         let max_read = MAX_PACKET + prefix;
         let mut ends = [0; BATCH + 1];
         let mut count = 0;
-        while count < BATCH && ends[count] + max_read <= self.buffer.len() {
+        let mut rejected = false;
+        for _ in 0..BATCH {
             let offset = ends[count];
+            if offset + max_read > self.buffer.len() {
+                break;
+            }
             let result = guard.try_io(|fd| {
                 read(fd.get_ref(), &mut self.buffer[offset..offset + max_read]).map_err(Into::into)
             });
@@ -83,14 +97,21 @@ impl Ingress {
                     ));
                 }
                 Ok(Ok(len)) => {
-                    #[cfg(target_os = "linux")]
-                    if matches!(self.format, Format::Virtio) {
-                        super::virtio::validate(&self.buffer[offset..offset + len])?;
+                    if !self.format.accepts(&self.buffer[offset..offset + len]) {
+                        rejected = true;
+                        continue;
                     }
                     count += 1;
                     ends[count] = offset + len;
                 }
             }
+        }
+        if rejected {
+            tunnel.logs().append(LogEntry::new(
+                LogLevel::Warning,
+                LogScope::TUN,
+                "Unsupported virtio frame",
+            ));
         }
         if count == BATCH {
             note_backlog();
