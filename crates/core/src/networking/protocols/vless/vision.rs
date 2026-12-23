@@ -195,7 +195,8 @@ impl Reader {
         while let Some(&[command, hi, lo, ph, pl]) = self.buffer.first_chunk::<5>() {
             let len = usize::from(u16::from_be_bytes([hi, lo]));
             let padding = usize::from(u16::from_be_bytes([ph, pl]));
-            if command > DIRECT || len + padding > 8192 {
+            // sing-box pads blocks beyond 8192 bytes.
+            if command > DIRECT {
                 return Err(error(ProxyError::ProtocolViolation {
                     detail: "invalid Vision padding command".into(),
                 }));
@@ -301,5 +302,25 @@ impl ProxyConnection for Vision {
 
     fn cancel(&self) {
         self.inner.cancel();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn padding_may_extend_a_block_beyond_8192_bytes() {
+        let mut block = vec![CONTINUE];
+        block.extend(8170_u16.to_be_bytes());
+        block.extend(255_u16.to_be_bytes());
+        block.resize(5 + 8170 + 255, 7);
+        let mut reader = Reader {
+            id: None,
+            phase: Phase::Padded,
+            buffer: BytesMut::new(),
+        };
+        let output = reader.decode(block.into()).unwrap();
+        assert_eq!(output, vec![7; 8170]);
     }
 }
