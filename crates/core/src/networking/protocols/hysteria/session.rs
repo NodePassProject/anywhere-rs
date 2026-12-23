@@ -240,4 +240,8 @@ impl ByteTransport for TcpStream {
     fn cancel(&self) {
         self.stream.reset(0x100);
     }
+
+    fn close(&self) {
+        self.stream.close(0x100);
+    }
 }

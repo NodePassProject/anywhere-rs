@@ -31,6 +31,11 @@ pub trait ByteTransport: Send + Sync + 'static {
     }
 
     fn cancel(&self);
+
+    /// Ends the connection but still delivers what was sent. `cancel` has no effect afterwards.
+    fn close(&self) {
+        self.cancel();
+    }
 }
 
 trait ErasedByteTransport: Send + Sync {
@@ -41,6 +46,7 @@ trait ErasedByteTransport: Send + Sync {
     fn send_direct(&self, data: Bytes) -> BoxFuture<'_, Result<()>>;
     fn receive_direct(&self) -> BoxFuture<'_, Result<Option<Bytes>>>;
     fn cancel(&self);
+    fn close(&self);
 }
 
 impl<T: ByteTransport> ErasedByteTransport for T {
@@ -70,6 +76,10 @@ impl<T: ByteTransport> ErasedByteTransport for T {
 
     fn cancel(&self) {
         ByteTransport::cancel(self);
+    }
+
+    fn close(&self) {
+        ByteTransport::close(self);
     }
 }
 
@@ -109,6 +119,10 @@ impl ByteTransport for AnyByteTransport {
 
     fn cancel(&self) {
         self.0.cancel();
+    }
+
+    fn close(&self) {
+        self.0.close();
     }
 }
 
