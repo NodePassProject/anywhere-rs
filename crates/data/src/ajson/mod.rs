@@ -3,6 +3,9 @@ mod value;
 
 use std::collections::HashSet;
 
+use anywhere_core::networking::dns::DnsUpstream;
+use anywhere_core::settings::{DnsMode, ProxyDns};
+
 use crate::models::decode_icon;
 use crate::subscription::epoch_seconds;
 use crate::{ImportError, ProxyConfiguration, SubscriptionDocument, SubscriptionMetadata, Uuid};
@@ -69,6 +72,7 @@ pub fn parse(text: &str) -> Result<SubscriptionDocument, ImportError> {
             icon_light: icon("light"),
             icon_dark: icon("dark"),
         },
+        proxy_dns: parse_proxy_dns(Fields(root)).ok().flatten(),
         ..SubscriptionDocument::default()
     };
     let mut seen = HashSet::new();
@@ -86,6 +90,36 @@ pub fn parse(text: &str) -> Result<SubscriptionDocument, ImportError> {
     }
     result.skipped_count = entries.len() - result.configurations.len();
     Ok(result)
+}
+
+fn parse_proxy_dns(root: Fields) -> Parsed<Option<ProxyDns>> {
+    if root.get("dns").is_none() {
+        return Ok(None);
+    }
+    let (kind, fields) = root.layer("dns", "")?;
+    let server = || fields.required("server").map(str::trim);
+    Ok(Some(match kind {
+        "system" => ProxyDns::default(),
+        "udp" => ProxyDns {
+            mode: DnsMode::Udp,
+            udp_server: server()
+                .ok()
+                .filter(|server| DnsUpstream::parse_udp(server).is_some())
+                .ok_or(Invalid)?
+                .into(),
+            ..ProxyDns::default()
+        },
+        "doh" => ProxyDns {
+            mode: DnsMode::Doh,
+            doh_url: server()
+                .ok()
+                .filter(|server| DnsUpstream::parse_doh(server).is_some())
+                .ok_or(Invalid)?
+                .into(),
+            ..ProxyDns::default()
+        },
+        _ => return Err(Invalid),
+    }))
 }
 
 fn parse_entry<'a>(

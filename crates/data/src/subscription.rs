@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 
+use anywhere_core::settings::ProxyDns;
 use anywhere_core::utilities::base64;
 
 use crate::models::decode_icon;
@@ -40,6 +41,7 @@ pub struct SubscriptionDocument {
     pub skipped_count: usize,
     pub name: Option<String>,
     pub metadata: SubscriptionMetadata,
+    pub proxy_dns: Option<ProxyDns>,
 }
 
 impl SubscriptionDocument {
@@ -227,6 +229,9 @@ impl Subscription {
             && !self.is_name_customized
         {
             self.name = name;
+        }
+        if !self.is_proxy_dns_customized {
+            self.proxy_dns = document.proxy_dns;
         }
         document.metadata.fill_usage(&self.metadata);
         self.metadata = document.metadata;

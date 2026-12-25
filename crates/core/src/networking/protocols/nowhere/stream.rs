@@ -8,9 +8,7 @@ use super::{APPLICATION_PROTOCOL, NowhereConfiguration, error, unnegotiated, vio
 use crate::models::ProxyConfiguration;
 use crate::networking::protocols::core::{AnyProxyConnection, ProxyConnection, TunneledTransport};
 use crate::networking::protocols::tls::TlsClient;
-use crate::networking::transport::{
-    AnyByteTransport, ByteTransport, DialResolution, Dialer, TcpTransport,
-};
+use crate::networking::transport::{AnyByteTransport, ByteTransport, Dialer, TcpTransport};
 use crate::{LogScope, ProxyError, Result};
 
 pub(super) async fn connect(
@@ -29,7 +27,7 @@ pub(super) async fn connect(
                 dialer,
                 config.connect_address(),
                 config.server_port,
-                DialResolution::Proxies,
+                config.dial_resolution(),
             )
             .await
             .map_err(|error| match &endpoint {

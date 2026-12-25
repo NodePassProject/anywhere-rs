@@ -390,6 +390,7 @@ impl Catalog {
         sub.metadata = Default::default();
         sub.last_update = None;
         sub.dns = None;
+        sub.proxy_dns = None;
         sub.revision.deleted_at = Some(now);
         for config in self
             .configurations

@@ -110,7 +110,11 @@ impl<C: Borrow<ProxyConfiguration>> TrojanClient<C> {
         }
         let configuration = self.configuration.borrow();
         let connection = retry_with_fast_stop(MAX_RETRY_ATTEMPTS, RETRY_BASE_DELAY, |_| {
-            client.connect(configuration.connect_address(), configuration.server_port)
+            client.connect(
+                configuration.connect_address(),
+                configuration.server_port,
+                configuration.dial_resolution(),
+            )
         })
         .await?;
         Ok(AnyByteTransport::new(connection))

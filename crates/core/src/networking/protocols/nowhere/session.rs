@@ -61,7 +61,9 @@ async fn connect(
             Some(tunnel) => {
                 QuicConnection::connect_over(dialer, TunneledDatagrams(tunnel), options).await
             }
-            None => QuicConnection::connect(dialer, host, port, options).await,
+            None => {
+                QuicConnection::connect(dialer, host, port, config.dial_resolution(), options).await
+            }
         };
     }
     options.tuning.settings.max_send_udp_payload_size = 1440;
@@ -77,6 +79,7 @@ async fn connect(
         dialer,
         host,
         port,
+        config.dial_resolution(),
         options,
         Arc::new(MorphCodec::new(settings)),
     )

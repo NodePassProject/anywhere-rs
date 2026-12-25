@@ -125,7 +125,7 @@ impl SettingsSnapshot {
 
 pub(super) fn migrate(values: &mut Map<String, Value>) -> serde_json::Result<()> {
     values.retain(|_, value| !value.is_null());
-    for name in ["proxy", "ech", "localRequest", "subscription"] {
+    for name in ["proxy", "ech", "subscription"] {
         if let Some(server) = values.remove(&format!("{name}DNSPlainServer")) {
             values
                 .entry(format!("{name}DNSUDPServer"))

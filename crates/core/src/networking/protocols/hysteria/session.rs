@@ -72,6 +72,7 @@ impl Session {
         options.datagrams = true;
         options.tuning = QuicTuning::hysteria(settings.congestion_control, settings.upload_mbps);
         let obfuscation = settings.obfuscation.as_ref();
+        let resolution = config.dial_resolution();
         let quic = if let Some(tunnel) = tunnel {
             connect_over(dialer, TunneledDatagrams(tunnel), options, obfuscation).await?
         } else if let Some(config) = obfuscation {
@@ -79,13 +80,20 @@ impl Session {
                 dialer,
                 &settings.proxy_host,
                 settings.proxy_port,
+                resolution,
                 options,
                 super::obfuscation::codec(config)?,
             )
             .await?
         } else {
-            QuicConnection::connect(dialer, &settings.proxy_host, settings.proxy_port, options)
-                .await?
+            QuicConnection::connect(
+                dialer,
+                &settings.proxy_host,
+                settings.proxy_port,
+                resolution,
+                options,
+            )
+            .await?
         };
         let http = http3::Client::connect(quic.clone()).await?;
         let response = http.request(request, true).await?.response().await?;

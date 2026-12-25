@@ -93,9 +93,10 @@ impl TlsClient {
         &self,
         host: &str,
         port: u16,
+        resolution: DialResolution,
     ) -> Result<TlsRecordConnection<TcpTransport>> {
         let endpoint = Some(format!("{host}:{port}"));
-        let transport = TcpTransport::connect(&self.dialer, host, port, DialResolution::Proxies)
+        let transport = TcpTransport::connect(&self.dialer, host, port, resolution)
             .await
             .traced(LogScope::TLS, "handshake", endpoint.clone())?;
         self.handshake_to(transport, endpoint).await

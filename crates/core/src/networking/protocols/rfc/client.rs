@@ -11,7 +11,7 @@ use crate::networking::protocols::core::{
 use crate::networking::protocols::direct::DirectProxyConnection;
 use crate::networking::protocols::http2::Client;
 use crate::networking::protocols::tls::TlsClient;
-use crate::networking::transport::{AnyByteTransport, DialResolution, Dialer, TcpTransport};
+use crate::networking::transport::{AnyByteTransport, Dialer, TcpTransport};
 use crate::{AnywhereError, LogScope, ProxyError, Result, Traced, Wire};
 
 const HTTP11: &str = "http/1.1";
@@ -101,7 +101,7 @@ impl<'a> RfcClient<'a> {
                     dialer,
                     config.connect_address(),
                     config.server_port,
-                    DialResolution::Proxies,
+                    config.dial_resolution(),
                 )
                 .await
                 .map_err(|error| match tls {

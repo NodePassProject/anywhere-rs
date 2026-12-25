@@ -386,6 +386,7 @@ impl<'a> Hop<'a> {
                     dialer.clone(),
                     config.connect_address(),
                     config.server_port,
+                    config.dial_resolution(),
                     settings.clone(),
                     tunnel,
                 )

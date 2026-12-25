@@ -160,7 +160,11 @@ impl Pool {
                 } else {
                     AnyByteTransport::new(
                         retry_with_fast_stop(5, Duration::from_millis(200), |_| {
-                            client.connect(config.connect_address(), config.server_port)
+                            client.connect(
+                                config.connect_address(),
+                                config.server_port,
+                                config.dial_resolution(),
+                            )
                         })
                         .await?,
                     )

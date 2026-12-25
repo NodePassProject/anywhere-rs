@@ -18,6 +18,7 @@ pub struct ShadowsocksClient {
     dialer: Dialer,
     server_address: String,
     server_port: u16,
+    resolution: DialResolution,
     configuration: ShadowsocksConfiguration,
     tunnel: Option<AnyProxyConnection>,
 }
@@ -27,6 +28,7 @@ impl ShadowsocksClient {
         dialer: Dialer,
         server_address: impl Into<String>,
         server_port: u16,
+        resolution: DialResolution,
         configuration: ShadowsocksConfiguration,
         tunnel: Option<AnyProxyConnection>,
     ) -> Self {
@@ -34,6 +36,7 @@ impl ShadowsocksClient {
             dialer,
             server_address: server_address.into(),
             server_port,
+            resolution,
             configuration,
             tunnel,
         }
@@ -58,7 +61,7 @@ impl ShadowsocksClient {
                 &self.dialer,
                 &self.server_address,
                 self.server_port,
-                DialResolution::Proxies,
+                self.resolution,
             )
         })
         .await?;

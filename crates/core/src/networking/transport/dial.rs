@@ -9,6 +9,7 @@ use rustix::io::Errno;
 
 use super::{BoxFuture, CONNECT_TIMEOUT, ConnectionAttempt};
 use crate::networking::protocols::tls::{CertificatePolicy, verify_chain_against_system_roots};
+use crate::utilities::uuid::Uuid;
 use crate::{AnywhereError, DnsError, Result};
 
 const MAX_DIAL_CANDIDATES: usize = 4;
@@ -23,8 +24,8 @@ const UNROUTABLE: [Errno; 5] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DialResolution {
     System,
-    Proxies,
-    LocalRequests,
+    Proxies(Option<Uuid>),
+    Requests,
 }
 
 pub trait Platform: Send + Sync + 'static {

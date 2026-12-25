@@ -15,9 +15,7 @@ use crate::networking::protocols::core::{
     AnyProxyConnection, ProxyRequest, TunneledTransport, handshake_timeout,
 };
 use crate::networking::protocols::tls::{RealityClient, TlsClient};
-use crate::networking::transport::{
-    AnyByteTransport, ByteTransport, DialResolution, Dialer, TcpTransport,
-};
+use crate::networking::transport::{AnyByteTransport, ByteTransport, Dialer, TcpTransport};
 use crate::{ProxyError, Result, Traced, Wire};
 
 pub(in crate::networking::protocols) struct VlessClient<'a> {
@@ -205,7 +203,7 @@ impl<'a> VlessClient<'a> {
                         dialer,
                         config.connect_address(),
                         config.server_port,
-                        DialResolution::Proxies,
+                        config.dial_resolution(),
                     )
                     .await
                     .map_err(|error| {

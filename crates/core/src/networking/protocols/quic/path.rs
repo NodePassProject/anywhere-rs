@@ -55,9 +55,10 @@ pub(super) async fn open_socket(
     dialer: &Dialer,
     host: &str,
     port: u16,
+    resolution: DialResolution,
     codec: &Codec,
 ) -> Result<UdpTransport> {
-    let udp = UdpTransport::connect(dialer, host, port, DialResolution::Proxies).await?;
+    let udp = UdpTransport::connect(dialer, host, port, resolution).await?;
     // The default receive buffer overflows on a fast download before the driver reads it.
     udp.enlarge_buffers(SOCKET_BUFFER);
     if let Some(prelude) = codec.as_ref().and_then(|codec| codec.prelude()) {
@@ -274,7 +275,14 @@ impl Shared {
         }) else {
             return false;
         };
-        let Ok(udp) = open_socket(&dialer, &remote.ip().to_string(), remote.port(), &codec).await
+        let Ok(udp) = open_socket(
+            &dialer,
+            &remote.ip().to_string(),
+            remote.port(),
+            DialResolution::Proxies(None),
+            &codec,
+        )
+        .await
         else {
             return false;
         };
@@ -394,7 +402,14 @@ impl QuicConnection {
                     Ok(session.engine.is_handshake_confirmed().then_some(()))
                 })
                 .await?;
-            let udp = open_socket(&dialer, &remote.ip().to_string(), remote.port(), &codec).await?;
+            let udp = open_socket(
+                &dialer,
+                &remote.ip().to_string(),
+                remote.port(),
+                DialResolution::Proxies(None),
+                &codec,
+            )
+            .await?;
             let (local, peer) = udp.socket_addrs()?;
             let path = Path::new(local, peer);
             let socket = Socket {

@@ -1,5 +1,5 @@
 use anywhere_core::networking::dns::DnsUpstream;
-use anywhere_core::settings::{DEFAULT_DNS_DOH_URL, DEFAULT_DNS_UDP_SERVER, DnsMode};
+use anywhere_core::settings::{DEFAULT_DNS_DOH_URL, DEFAULT_DNS_UDP_SERVER, DnsMode, ProxyDns};
 use anywhere_core::utilities::base64;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -220,6 +220,10 @@ pub struct Subscription {
     pub is_name_customized: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dns: Option<SubscriptionDns>,
+    #[serde(rename = "proxyDNS", skip_serializing_if = "Option::is_none")]
+    pub proxy_dns: Option<ProxyDns>,
+    #[serde(rename = "isProxyDNSCustomized", default)]
+    pub is_proxy_dns_customized: bool,
     #[serde(flatten)]
     pub metadata: SubscriptionMetadata,
     #[serde(flatten)]
@@ -235,6 +239,8 @@ impl Subscription {
             last_update: None,
             is_name_customized: false,
             dns: None,
+            proxy_dns: None,
+            is_proxy_dns_customized: false,
             metadata: SubscriptionMetadata::default(),
             revision: Revision::new(Timestamp::now()),
         }

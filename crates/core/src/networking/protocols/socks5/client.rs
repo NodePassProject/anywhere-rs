@@ -10,7 +10,7 @@ use crate::networking::protocols::core::socks_address::{self, ATYP_DOMAIN, ATYP_
 use crate::networking::protocols::core::{
     AnyProxyConnection, Handshake, TunneledTransport, handshake_timeout, retry_with_fast_stop,
 };
-use crate::networking::transport::{AnyByteTransport, DialResolution, Dialer, TcpTransport};
+use crate::networking::transport::{AnyByteTransport, Dialer, TcpTransport};
 use crate::{ProxyError, Result, Traced, Wire};
 
 const VERSION: u8 = 5;
@@ -96,7 +96,7 @@ impl Socks5Client {
                     dialer,
                     config.connect_address(),
                     config.server_port,
-                    DialResolution::Proxies,
+                    config.dial_resolution(),
                 )
             })
             .await?;

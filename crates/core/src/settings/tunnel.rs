@@ -81,6 +81,31 @@ impl DnsMode {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ProxyDns {
+    pub mode: DnsMode,
+    pub udp_server: String,
+    #[serde(rename = "dohURL")]
+    pub doh_url: String,
+}
+
+impl Default for ProxyDns {
+    fn default() -> Self {
+        Self {
+            mode: DnsMode::System,
+            udp_server: DEFAULT_DNS_UDP_SERVER.into(),
+            doh_url: DEFAULT_DNS_DOH_URL.into(),
+        }
+    }
+}
+
+impl ProxyDns {
+    pub fn upstream(&self) -> DnsUpstream {
+        self.mode.upstream(&self.udp_server, &self.doh_url)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FallbackDnsMode {
@@ -150,21 +175,20 @@ pub struct TunnelSettings {
     pub proxy_dns_udp_server: String,
     #[serde(rename = "proxyDNSDoHURL")]
     pub proxy_dns_doh_url: String,
+    #[serde(rename = "subscriptionProxyDNS")]
+    pub subscription_proxy_dns: BTreeMap<Uuid, ProxyDns>,
     #[serde(rename = "echDNSMode")]
     pub ech_dns_mode: DnsMode,
     #[serde(rename = "echDNSUDPServer", alias = "echDNSPlainServer")]
     pub ech_dns_udp_server: String,
     #[serde(rename = "echDNSDoHURL")]
     pub ech_dns_doh_url: String,
-    #[serde(rename = "localRequestDNSMode")]
-    pub local_request_dns_mode: DnsMode,
-    #[serde(
-        rename = "localRequestDNSUDPServer",
-        alias = "localRequestDNSPlainServer"
-    )]
-    pub local_request_dns_udp_server: String,
-    #[serde(rename = "localRequestDNSDoHURL")]
-    pub local_request_dns_doh_url: String,
+    #[serde(rename = "requestDNSMode")]
+    pub request_dns_mode: DnsMode,
+    #[serde(rename = "requestDNSUDPServer")]
+    pub request_dns_udp_server: String,
+    #[serde(rename = "requestDNSDoHURL")]
+    pub request_dns_doh_url: String,
     pub host_mappings: Vec<HostMapping>,
     pub power_mode: PowerMode,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -194,12 +218,13 @@ impl Default for TunnelSettings {
             proxy_dns_mode: DnsMode::System,
             proxy_dns_udp_server: DEFAULT_DNS_UDP_SERVER.into(),
             proxy_dns_doh_url: DEFAULT_DNS_DOH_URL.into(),
+            subscription_proxy_dns: BTreeMap::new(),
             ech_dns_mode: DnsMode::System,
             ech_dns_udp_server: DEFAULT_DNS_UDP_SERVER.into(),
             ech_dns_doh_url: DEFAULT_DNS_DOH_URL.into(),
-            local_request_dns_mode: DnsMode::System,
-            local_request_dns_udp_server: DEFAULT_DNS_UDP_SERVER.into(),
-            local_request_dns_doh_url: DEFAULT_DNS_DOH_URL.into(),
+            request_dns_mode: DnsMode::System,
+            request_dns_udp_server: DEFAULT_DNS_UDP_SERVER.into(),
+            request_dns_doh_url: DEFAULT_DNS_DOH_URL.into(),
             host_mappings: Vec::new(),
             power_mode: PowerMode::Blaze,
             legacy_default_target_id: None,
@@ -239,16 +264,21 @@ impl TunnelSettings {
             .upstream(&self.proxy_dns_udp_server, &self.proxy_dns_doh_url)
     }
 
+    pub fn subscription_proxy_dns_upstreams(&self) -> BTreeMap<Uuid, DnsUpstream> {
+        self.subscription_proxy_dns
+            .iter()
+            .map(|(id, dns)| (*id, dns.upstream()))
+            .collect()
+    }
+
     pub fn ech_dns_upstream(&self) -> DnsUpstream {
         self.ech_dns_mode
             .upstream(&self.ech_dns_udp_server, &self.ech_dns_doh_url)
     }
 
-    pub fn local_request_dns_upstream(&self) -> DnsUpstream {
-        self.local_request_dns_mode.upstream(
-            &self.local_request_dns_udp_server,
-            &self.local_request_dns_doh_url,
-        )
+    pub fn request_dns_upstream(&self) -> DnsUpstream {
+        self.request_dns_mode
+            .upstream(&self.request_dns_udp_server, &self.request_dns_doh_url)
     }
 
     pub fn fallback_dns_upstream(&self) -> DnsUpstream {

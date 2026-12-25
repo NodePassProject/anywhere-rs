@@ -84,9 +84,10 @@ impl RealityClient {
         dialer: &Dialer,
         host: &str,
         port: u16,
+        resolution: DialResolution,
     ) -> Result<TlsRecordConnection<TcpTransport>> {
         let endpoint = Some(format!("{host}:{port}"));
-        let transport = TcpTransport::connect(dialer, host, port, DialResolution::Proxies)
+        let transport = TcpTransport::connect(dialer, host, port, resolution)
             .await
             .traced(LogScope::REALITY, "handshake", endpoint.clone())?;
         self.handshake(dialer, transport, endpoint).await

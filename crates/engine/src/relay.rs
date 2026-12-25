@@ -368,7 +368,7 @@ impl Relay {
     pub async fn resolve_ip_rule(&self, router: &dyn Router, host: &str) -> Option<RouteMatch> {
         let addresses = self
             .dialer
-            .addresses(host, DialResolution::LocalRequests)
+            .addresses(host, DialResolution::Requests)
             .await
             .ok()?;
         let ip = addresses
@@ -589,7 +589,7 @@ impl Relay {
             let client = proxy.as_ref().unwrap_or(&self.client);
             let connection = match flow.command {
                 ProxyEndpointCommand::Tcp if direct => {
-                    TcpTransport::connect(&self.dialer, &host, port, DialResolution::LocalRequests)
+                    TcpTransport::connect(&self.dialer, &host, port, DialResolution::Requests)
                         .await
                         .map(|socket| Connection::Tcp(Box::new(socket)))
                 }
@@ -689,7 +689,7 @@ impl Relay {
                     &self.dialer,
                     host,
                     port,
-                    DialResolution::LocalRequests,
+                    DialResolution::Requests,
                     &source,
                 )
                 .await

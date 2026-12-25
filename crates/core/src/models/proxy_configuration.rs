@@ -17,6 +17,7 @@ use crate::networking::protocols::trojan::TrojanConfiguration;
 use crate::networking::protocols::vless::{
     VlessConfiguration, XraySecurityLayer, XrayTransportLayer,
 };
+use crate::networking::transport::DialResolution;
 use crate::utilities::uuid::Uuid;
 use crate::{AnywhereError, ProxyError, Result, Wire};
 
@@ -370,6 +371,10 @@ impl ProxyConfiguration {
 
     pub fn connect_address(&self) -> &str {
         self.resolved_ip.as_deref().unwrap_or(&self.server_address)
+    }
+
+    pub const fn dial_resolution(&self) -> DialResolution {
+        DialResolution::Proxies(self.subscription_id)
     }
 
     pub const fn outbound_protocol(&self) -> OutboundProtocol {

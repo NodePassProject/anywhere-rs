@@ -30,6 +30,7 @@ pub(super) struct Endpoint<'a> {
     pub address: &'a str,
     pub server: &'a str,
     pub port: u16,
+    pub resolution: DialResolution,
     pub security: &'a XraySecurityLayer,
     pub settings: &'a XHttpConfiguration,
 }
@@ -76,7 +77,7 @@ impl Endpoint<'_> {
             AnyByteTransport::new(TunneledTransport::new(tunnel))
         } else {
             AnyByteTransport::new(
-                TcpTransport::connect(dialer, self.address, self.port, DialResolution::Proxies)
+                TcpTransport::connect(dialer, self.address, self.port, self.resolution)
                     .await
                     .map_err(|error| security_failure(self.security, error, endpoint.clone()))?,
             )
@@ -125,7 +126,8 @@ impl Endpoint<'_> {
         let connection = if let Some(tunnel) = tunnel {
             QuicConnection::connect_over(dialer, TunneledDatagrams(tunnel), config).await?
         } else {
-            QuicConnection::connect(dialer, self.address, self.port, config).await?
+            QuicConnection::connect(dialer, self.address, self.port, self.resolution, config)
+                .await?
         };
         http3::Client::connect(connection).await
     }
@@ -136,6 +138,7 @@ struct Key {
     address: String,
     host: String,
     port: u16,
+    resolution: DialResolution,
     security: XraySecurityLayer,
     policy: u64,
     limits: XHttpXmuxConfiguration,
@@ -392,6 +395,7 @@ impl Pool {
                 address: endpoint.address.into(),
                 host: endpoint.host().into(),
                 port: endpoint.port,
+                resolution: endpoint.resolution,
                 security: endpoint.security.clone(),
                 policy: dialer.certificate_policy().revision(),
                 limits,

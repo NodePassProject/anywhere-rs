@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io;
 use std::net::IpAddr;
 use std::sync::{Arc, PoisonError, RwLock};
@@ -7,6 +8,7 @@ use anywhere_core::networking::dns::{DnsHosts, DnsResolver, DnsUpstream};
 use anywhere_core::networking::routing::{RoutingPayload, RoutingVersion};
 use anywhere_core::networking::transport::{BoxFuture, DialResolution, Dialer, Platform};
 use anywhere_core::settings::{NetworkContext, TunnelSettings};
+use anywhere_core::utilities::uuid::Uuid;
 use anywhere_engine::{Route, TunnelConfig};
 use rustix::fd::BorrowedFd;
 
@@ -139,7 +141,8 @@ impl ResolverHandle {
 #[derive(PartialEq)]
 struct ResolverKey {
     proxies: DnsUpstream,
-    local: DnsUpstream,
+    subscriptions: BTreeMap<Uuid, DnsUpstream>,
+    requests: DnsUpstream,
     ech: DnsUpstream,
     hosts: DnsHosts,
 }
@@ -148,7 +151,8 @@ impl ResolverKey {
     fn of(settings: &TunnelSettings) -> Self {
         Self {
             proxies: settings.proxy_dns_upstream(),
-            local: settings.local_request_dns_upstream(),
+            subscriptions: settings.subscription_proxy_dns_upstreams(),
+            requests: settings.request_dns_upstream(),
             ech: settings.ech_dns_upstream(),
             hosts: settings.dns_hosts(),
         }
@@ -158,17 +162,27 @@ impl ResolverKey {
 struct ResolverSet {
     key: ResolverKey,
     proxies: DnsResolver,
-    local: DnsResolver,
+    subscriptions: BTreeMap<Uuid, DnsResolver>,
+    requests: DnsResolver,
     ech: DnsResolver,
 }
 
 impl ResolverSet {
     fn new(base: &Dialer, settings: &TunnelSettings) -> Self {
         let key = ResolverKey::of(settings);
+        let for_proxies = |upstream: &DnsUpstream| {
+            DnsResolver::for_proxies(base.clone(), upstream.clone()).with_hosts(key.hosts.clone())
+        };
         Self {
-            proxies: DnsResolver::for_proxies(base.clone(), key.proxies.clone())
+            proxies: for_proxies(&key.proxies),
+            subscriptions: key
+                .subscriptions
+                .iter()
+                .filter(|(_, upstream)| **upstream != key.proxies)
+                .map(|(id, upstream)| (*id, for_proxies(upstream)))
+                .collect(),
+            requests: DnsResolver::new(base.clone(), key.requests.clone())
                 .with_hosts(key.hosts.clone()),
-            local: DnsResolver::new(base.clone(), key.local.clone()).with_hosts(key.hosts.clone()),
             ech: DnsResolver::new(base.clone(), key.ech.clone()).with_hosts(key.hosts.clone()),
             key,
         }
@@ -186,7 +200,10 @@ impl Platform for Resolvers {
         let set = self.0.current();
         self.0.base.network_changed();
         set.proxies.network_changed();
-        set.local.network_changed();
+        for resolver in set.subscriptions.values() {
+            resolver.network_changed();
+        }
+        set.requests.network_changed();
         set.ech.network_changed();
     }
 
@@ -202,8 +219,10 @@ impl Platform for Resolvers {
         let set = self.0.current();
         Box::pin(async move {
             let resolver = match resolution {
-                DialResolution::Proxies => &set.proxies,
-                DialResolution::LocalRequests | DialResolution::System => &set.local,
+                DialResolution::Proxies(subscription) => subscription
+                    .and_then(|id| set.subscriptions.get(&id))
+                    .unwrap_or(&set.proxies),
+                DialResolution::Requests | DialResolution::System => &set.requests,
             };
             Platform::resolve(resolver, host, resolution).await
         })

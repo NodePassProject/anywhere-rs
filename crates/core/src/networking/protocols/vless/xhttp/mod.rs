@@ -113,6 +113,7 @@ impl Pool {
             address: config.connect_address(),
             server: &config.server_address,
             port: config.server_port,
+            resolution: config.dial_resolution(),
             security,
             settings,
         };
@@ -135,6 +136,7 @@ impl Pool {
                     address: &download.server_address,
                     server: &download.server_address,
                     port: download.server_port,
+                    resolution: config.dial_resolution(),
                     security: &security,
                     settings: &download.xhttp,
                 };

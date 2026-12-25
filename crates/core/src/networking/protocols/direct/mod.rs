@@ -10,8 +10,7 @@ pub(super) async fn connect(
     port: u16,
     initial_data: Option<Bytes>,
 ) -> Result<AnyProxyConnection> {
-    let transport =
-        TcpTransport::connect(dialer, host, port, DialResolution::LocalRequests).await?;
+    let transport = TcpTransport::connect(dialer, host, port, DialResolution::Requests).await?;
     AnyProxyConnection::new(DirectProxyConnection::new(transport))
         .with_initial_data(initial_data)
         .await

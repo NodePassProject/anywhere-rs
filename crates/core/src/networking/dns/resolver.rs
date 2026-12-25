@@ -303,7 +303,7 @@ impl Platform for DnsResolver {
     ) -> BoxFuture<'a, Result<Vec<IpAddr>>> {
         match resolution {
             DialResolution::System => Box::pin(self.dialer.addresses(host, DialResolution::System)),
-            DialResolution::Proxies | DialResolution::LocalRequests => Box::pin(self.resolve(host)),
+            DialResolution::Proxies(_) | DialResolution::Requests => Box::pin(self.resolve(host)),
         }
     }
 

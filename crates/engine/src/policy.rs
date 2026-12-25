@@ -70,11 +70,14 @@ impl TunnelConfig {
         servers.extend(
             [0x8888, 0x8844].map(|last| IpAddr::from([0x2001, 0x4860, 0x4860, 0, 0, 0, 0, last])),
         );
-        for upstream in [
+        let upstreams = [
             settings.proxy_dns_upstream(),
-            settings.local_request_dns_upstream(),
+            settings.request_dns_upstream(),
             settings.ech_dns_upstream(),
-        ] {
+        ]
+        .into_iter()
+        .chain(settings.subscription_proxy_dns_upstreams().into_values());
+        for upstream in upstreams {
             if let DnsUpstream::Udp(address) = upstream {
                 servers.retain(|ip| *ip != address.ip());
             }

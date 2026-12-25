@@ -16,15 +16,15 @@ use crate::AndroidError;
 pub enum Resolution {
     System,
     Proxies,
-    LocalRequests,
+    Requests,
 }
 
 impl From<DialResolution> for Resolution {
     fn from(value: DialResolution) -> Self {
         match value {
             DialResolution::System => Self::System,
-            DialResolution::Proxies => Self::Proxies,
-            DialResolution::LocalRequests => Self::LocalRequests,
+            DialResolution::Proxies(_) => Self::Proxies,
+            DialResolution::Requests => Self::Requests,
         }
     }
 }

@@ -20,7 +20,7 @@ use self::stream::StreamState;
 pub(crate) use self::tls::SessionCache;
 use self::tls::{HandshakeInfo, QuicTls};
 use super::core::{AnyProxyConnection, ProxyConnection};
-use crate::networking::transport::{DatagramTransport, Dialer};
+use crate::networking::transport::{DatagramTransport, DialResolution, Dialer};
 use crate::{AnywhereError, Error, QuicError, Result};
 
 pub use self::config::{QuicConfig, QuicCongestionControl, QuicTuning};
@@ -103,29 +103,32 @@ impl QuicConnection {
         dialer: &Dialer,
         host: &str,
         port: u16,
+        resolution: DialResolution,
         config: QuicConfig,
     ) -> Result<Self> {
-        Self::connect_direct(dialer, host, port, config, None).await
+        Self::connect_direct(dialer, host, port, resolution, config, None).await
     }
 
     pub async fn connect_coded(
         dialer: &Dialer,
         host: &str,
         port: u16,
+        resolution: DialResolution,
         config: QuicConfig,
         codec: Arc<dyn PacketCodec>,
     ) -> Result<Self> {
-        Self::connect_direct(dialer, host, port, config, Some(codec)).await
+        Self::connect_direct(dialer, host, port, resolution, config, Some(codec)).await
     }
 
     async fn connect_direct(
         dialer: &Dialer,
         host: &str,
         port: u16,
+        resolution: DialResolution,
         config: QuicConfig,
         codec: Option<Arc<dyn PacketCodec>>,
     ) -> Result<Self> {
-        let udp = path::open_socket(dialer, host, port, &codec).await?;
+        let udp = path::open_socket(dialer, host, port, resolution, &codec).await?;
         let (local, remote) = udp.socket_addrs()?;
         let path = Path::new(local, remote);
         let (network, carrier) = Network::new(udp, path, dialer.clone(), codec);

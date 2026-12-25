@@ -7,9 +7,7 @@ use anywhere_core::networking::protocols::core::{
     AnyProxyConnection, ProxyClient, ProxyConnection, ProxyRequest,
 };
 use anywhere_core::networking::protocols::shadowsocks::{ShadowsocksUdpCodec, ShadowsocksUdpMode};
-use anywhere_core::networking::transport::{
-    DatagramTransport, DialResolution, Dialer, UdpTransport,
-};
+use anywhere_core::networking::transport::{DatagramTransport, Dialer, UdpTransport};
 use anywhere_core::{AnywhereError, Error, ProxyError, Result, Traced, Wire};
 use bytes::Bytes;
 use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore, mpsc};
@@ -191,7 +189,7 @@ impl Carrier {
                 dialer,
                 config.connect_address(),
                 config.server_port,
-                DialResolution::Proxies,
+                config.dial_resolution(),
             )
             .await
             .map(Self::Direct)

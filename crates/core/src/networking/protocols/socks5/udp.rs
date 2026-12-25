@@ -41,7 +41,7 @@ impl Association {
                     dialer,
                     &peer.to_string(),
                     self.port,
-                    DialResolution::Proxies,
+                    DialResolution::Proxies(None),
                 )
                 .await?,
             ),
