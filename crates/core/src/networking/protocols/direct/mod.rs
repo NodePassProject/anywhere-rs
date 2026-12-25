@@ -43,4 +43,8 @@ impl<T: ByteTransport> ProxyConnection for DirectProxyConnection<T> {
     fn cancel(&self) {
         self.transport.cancel();
     }
+
+    fn close(&self) {
+        self.transport.close();
+    }
 }

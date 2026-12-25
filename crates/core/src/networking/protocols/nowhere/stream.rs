@@ -143,4 +143,8 @@ impl ProxyConnection for Stream {
             pending.clear();
         }
     }
+
+    fn close(&self) {
+        self.transport.close();
+    }
 }

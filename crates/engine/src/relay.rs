@@ -946,11 +946,15 @@ impl Relay {
                 if !matches!(remote, Connection::Tcp(_)) {
                     meter.set_limit(Duration::from_secs(1));
                 }
-                tokio::select! {
-                    ended = &mut upload, if !uploaded => ended,
-                    ended = &mut download, if uploaded => ended,
-                    () = meter.expired() => true,
+                let (ended, delivered) = tokio::select! {
+                    ended = &mut upload, if !uploaded => (ended, ended),
+                    ended = &mut download, if uploaded => (ended, true),
+                    () = meter.expired() => (true, uploaded),
+                };
+                if delivered {
+                    remote.close();
                 }
+                ended
             }
         };
         if clean {
@@ -1077,6 +1081,13 @@ impl Connection {
         match self {
             Self::Tcp(socket) => socket.shutdown_write().is_ok(),
             _ => true,
+        }
+    }
+
+    /// Dropping a proxy connection discards data that is still on its way.
+    fn close(&self) {
+        if let Self::Proxy(proxy) = self {
+            proxy.close();
         }
     }
 }

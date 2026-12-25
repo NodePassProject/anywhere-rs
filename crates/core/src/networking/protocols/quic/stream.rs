@@ -14,6 +14,7 @@ pub(super) struct StreamState {
     pub buffer: BytesMut,
     pub eof: bool,
     pub finished: bool,
+    pub closed: bool,
     pub read_error: Option<QuicError>,
     pub write_error: Option<QuicError>,
 }
@@ -25,6 +26,7 @@ impl StreamState {
             buffer: BytesMut::new(),
             eof: id.is_unidirectional() && id.is_client_initiated(),
             finished: id.is_unidirectional() && id.is_server_initiated(),
+            closed: false,
             read_error: None,
             write_error: None,
         }
@@ -160,6 +162,9 @@ impl QuicStream {
         let code = code.min(MAX_VARINT);
         let _ = shared.with(|session| {
             let stream = self.state(session)?;
+            if stream.closed {
+                return Ok(());
+            }
             let unread = stream.buffer.len();
             stream.buffer = BytesMut::new();
             let reset = QuicError::StreamReset {
@@ -171,6 +176,45 @@ impl QuicStream {
             session.wakeups.flush = true;
             session.engine.extend_receive_window(self.id, unread);
             session.engine.shutdown_stream(self.id, code);
+            Ok(())
+        });
+    }
+
+    /// Finishes sending and stops receiving, so that the peer still gets what was sent.
+    /// An incomplete write resets the stream instead.
+    pub fn close(&self, code: u64) {
+        let Ok(_writer) = self.writer.try_lock() else {
+            return self.reset(code);
+        };
+        let shared = self.connection.shared();
+        let _ = shared.with(|session| {
+            let stream = self.state(session)?;
+            if stream.closed || stream.write_error.is_some() {
+                return Ok(());
+            }
+            let unread = std::mem::take(&mut stream.buffer).len();
+            let finishes = !stream.finished;
+            let stops = !stream.eof && stream.read_error.is_none();
+            stream.closed = true;
+            stream.finished = true;
+            stream.read_error.get_or_insert(QuicError::StreamReset {
+                application_code: code,
+            });
+            session.wakeups.stream(&self.changed);
+            session.wakeups.flush = true;
+            session.engine.extend_receive_window(self.id, unread);
+            if finishes {
+                session
+                    .engine
+                    .finish_sending(self.id)
+                    .map_err(stream_error)?;
+            }
+            if stops {
+                session
+                    .engine
+                    .stop_sending(self.id, code)
+                    .map_err(stream_error)?;
+            }
             Ok(())
         });
     }
@@ -216,5 +260,9 @@ impl ByteTransport for QuicStream {
 
     fn cancel(&self) {
         self.cancel();
+    }
+
+    fn close(&self) {
+        self.close(0);
     }
 }

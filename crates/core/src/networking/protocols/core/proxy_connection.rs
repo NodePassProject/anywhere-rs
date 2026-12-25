@@ -24,6 +24,11 @@ pub trait ProxyConnection: Send + Sync + 'static {
     }
 
     fn cancel(&self);
+
+    /// Ends the connection but still delivers what was sent. `cancel` has no effect afterwards.
+    fn close(&self) {
+        self.cancel();
+    }
 }
 
 trait ErasedProxyConnection: Send + Sync {
@@ -33,6 +38,7 @@ trait ErasedProxyConnection: Send + Sync {
     fn send_direct_raw(&self, data: Bytes) -> BoxFuture<'_, Result<()>>;
     fn receive_direct_raw(&self) -> BoxFuture<'_, Result<Option<Bytes>>>;
     fn cancel(&self);
+    fn close(&self);
 }
 
 impl<T: ProxyConnection> ErasedProxyConnection for T {
@@ -58,6 +64,10 @@ impl<T: ProxyConnection> ErasedProxyConnection for T {
 
     fn cancel(&self) {
         ProxyConnection::cancel(self);
+    }
+
+    fn close(&self) {
+        ProxyConnection::close(self);
     }
 }
 
@@ -172,6 +182,10 @@ impl ProxyConnection for AnyProxyConnection {
 
     fn cancel(&self) {
         self.0.connection.cancel();
+    }
+
+    fn close(&self) {
+        self.0.connection.close();
     }
 }
 
