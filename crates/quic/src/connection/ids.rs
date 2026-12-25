@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 
+use super::path_validation::MtuBlackHoleDetector;
 use crate::{
     id::{ConnectionId, StatelessResetToken},
     path::Path,
@@ -43,6 +44,7 @@ pub(super) struct ActivePath {
     pub(super) path: Path,
     pub(super) is_validated: bool,
     pub(super) max_udp_payload_size: usize,
+    pub(super) mtu_black_hole: MtuBlackHoleDetector,
 }
 
 #[derive(Clone, Debug)]

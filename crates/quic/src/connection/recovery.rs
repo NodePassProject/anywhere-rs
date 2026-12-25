@@ -142,6 +142,13 @@ impl Connection {
                 self.active.max_udp_payload_size = packet.size;
                 self.congestion.max_send_udp_payload_size = self.path_max_send_udp_payload_size();
             }
+            self.active
+                .mtu_black_hole
+                .probe_acknowledged(packet.packet_number, packet.size);
+        } else if level == EncryptionLevel::Application {
+            self.active
+                .mtu_black_hole
+                .packet_acknowledged(packet.packet_number, packet.size);
         }
         for frame in packet.frames.iter() {
             match *frame {
@@ -200,6 +207,14 @@ impl Connection {
             if !packet.is_pto_reclaimed {
                 self.reclaim_frames(packet.frames.iter().copied(), level);
             }
+            if level == EncryptionLevel::Application && !packet.is_pmtud_probe {
+                self.active
+                    .mtu_black_hole
+                    .packet_lost(packet.packet_number, packet.size);
+            }
+        }
+        if level == EncryptionLevel::Application && self.active.mtu_black_hole.finish_losses() {
+            self.handle_mtu_black_hole(now);
         }
         if loss.bytes_lost > 0 {
             let summary = AcknowledgementSummary {

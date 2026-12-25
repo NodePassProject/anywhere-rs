@@ -2,7 +2,7 @@ use super::{
     Connection, ConnectionState, Event,
     control::ControlFrame,
     ids::{ActivePath, DestinationIdTracker, LocalConnectionId, RemoteConnectionId, Uniqueness},
-    path_validation::{PathValidation, PmtuDiscovery},
+    path_validation::{MtuBlackHoleDetector, PathValidation, PmtuDiscovery},
 };
 use crate::{
     error::{Error, TransportError, TransportErrorCode},
@@ -250,6 +250,7 @@ impl Connection {
             path,
             is_validated,
             max_udp_payload_size: Settings::MIN_UDP_PAYLOAD_SIZE,
+            mtu_black_hole: MtuBlackHoleDetector::new(),
         };
         self.congestion.max_send_udp_payload_size = self.path_max_send_udp_payload_size();
         self.reset_congestion_state(now);
@@ -331,6 +332,16 @@ impl Connection {
         );
         if !discovery.is_finished() {
             self.path_mtu_discovery = Some(discovery);
+        }
+    }
+
+    pub(super) fn handle_mtu_black_hole(&mut self, now: Nanos) {
+        self.active.max_udp_payload_size = Settings::MIN_UDP_PAYLOAD_SIZE;
+        self.congestion.max_send_udp_payload_size = self.path_max_send_udp_payload_size();
+        self.path_mtu_discovery = None;
+        self.start_pmtud();
+        if let Some(discovery) = self.path_mtu_discovery.as_mut() {
+            discovery.postpone(now.saturating_add(MtuBlackHoleDetector::COOLDOWN));
         }
     }
 

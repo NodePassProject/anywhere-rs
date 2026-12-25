@@ -61,6 +61,7 @@ pub(super) async fn open_socket(
     let udp = UdpTransport::connect(dialer, host, port, resolution).await?;
     // The default receive buffer overflows on a fast download before the driver reads it.
     udp.enlarge_buffers(SOCKET_BUFFER);
+    udp.forbid_fragmentation();
     if let Some(prelude) = codec.as_ref().and_then(|codec| codec.prelude()) {
         udp.send(prelude).await?;
     }

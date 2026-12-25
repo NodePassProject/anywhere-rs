@@ -76,6 +76,7 @@ pub(super) fn send(
                 Err(error) if native::gso_unsupported(&error) => {
                     diagnostics.gso_error = error.raw_os_error();
                 }
+                Err(error) if exceeds_mtu(&error) => return Ok(group),
                 Err(error) => return Err(error),
             }
         }
@@ -91,12 +92,20 @@ pub(super) fn send(
             Err(error) if native::unsupported(&error) => {
                 diagnostics.send_batch_error = error.raw_os_error();
             }
+            Err(error) if exceeds_mtu(&error) => return Ok(1),
             Err(error) => return Err(error),
         }
     }
-    socket.try_send(&datagrams[0])?;
-    diagnostics.sent_datagrams += 1;
+    match socket.try_send(&datagrams[0]) {
+        Ok(_) => diagnostics.sent_datagrams += 1,
+        Err(error) if exceeds_mtu(&error) => {}
+        Err(error) => return Err(error),
+    }
     Ok(1)
+}
+
+fn exceeds_mtu(error: &io::Error) -> bool {
+    rustix::io::Errno::from_io_error(error) == Some(rustix::io::Errno::MSGSIZE)
 }
 
 /// How many leading datagrams the kernel can send as one segmentation offload (GSO) buffer:

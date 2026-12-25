@@ -137,7 +137,10 @@ impl Connection {
         buffer: &mut [u8],
         now: Nanos,
     ) -> Result<Option<Transmit>, TransportError> {
-        let max_length = buffer.len().min(self.path_max_send_udp_payload_size());
+        let mut max_length = buffer.len().min(self.path_max_send_udp_payload_size());
+        if self.has_application_probes_left() {
+            max_length = max_length.min(Settings::MIN_UDP_PAYLOAD_SIZE);
+        }
         if max_length == 0 {
             return Ok(None);
         }

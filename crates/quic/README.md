@@ -65,6 +65,9 @@ The buffer passed to `write` should hold `Settings::max_send_udp_payload_size` b
 at most one datagram, so a driver that uses `UDP_SEGMENT` or `sendmmsg` calls it with consecutive slices
 of one large buffer.
 
+Send datagrams with fragmentation disabled, and count a datagram the socket rejects as too large as
+sent: the connection treats it as lost.
+
 ### Timers and clocks
 
 `next_timeout()` is the earliest of several independent deadlines. `next_timeout_of(kind)` exposes each
@@ -89,7 +92,7 @@ spent asleep.
   round trips.
 - Unreliable datagrams: `send_datagram` and `send_datagrams`, delivered as `Event::DatagramReceived`.
 - Loss recovery per RFC 9002 with pluggable congestion control, see below.
-- Pacing, path MTU discovery (`Settings::pmtud_probes`) and keep-alive.
+- Pacing, path MTU discovery (`Settings::pmtud_probes`) with black hole detection, and keep-alive.
 - Connection migration with path validation: `migrate(path, immediately, now)` and
   `cancel_pending_migration`.
 - Key updates, initiated before the AEAD confidentiality limit and followed when the server initiates.

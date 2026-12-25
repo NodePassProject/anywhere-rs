@@ -185,6 +185,10 @@ impl PmtuDiscovery {
         self.skip_unusable_probes();
     }
 
+    pub(super) fn postpone(&mut self, until: Nanos) {
+        self.expiry = until;
+    }
+
     pub(super) fn probe_succeeded(&mut self, size: usize) {
         self.current_max_udp_payload_size = self.current_max_udp_payload_size.max(size);
         if self
@@ -207,5 +211,104 @@ impl PmtuDiscovery {
             self.min_failed_size = self.min_failed_size.min(length);
         }
         self.advance();
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct LossBurst {
+    latest_packet_number: u64,
+    smallest_size: usize,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct MtuBlackHoleDetector {
+    suspicious_bursts: Vec<usize>,
+    current_burst: Option<LossBurst>,
+    largest_post_loss_packet: u64,
+    acknowledged_size: usize,
+}
+
+impl MtuBlackHoleDetector {
+    const THRESHOLD: usize = 3;
+    pub(super) const COOLDOWN: Nanos = 60 * time::SECOND;
+
+    pub(super) fn new() -> Self {
+        Self {
+            suspicious_bursts: Vec::with_capacity(Self::THRESHOLD + 1),
+            current_burst: None,
+            largest_post_loss_packet: 0,
+            acknowledged_size: Settings::MIN_UDP_PAYLOAD_SIZE,
+        }
+    }
+
+    pub(super) fn probe_acknowledged(&mut self, packet_number: u64, size: usize) {
+        self.suspicious_bursts.clear();
+        self.acknowledged_size = size;
+        self.largest_post_loss_packet = packet_number;
+    }
+
+    pub(super) fn packet_acknowledged(&mut self, packet_number: u64, size: usize) {
+        if size < self.acknowledged_size {
+            return;
+        }
+        if size == self.acknowledged_size {
+            self.largest_post_loss_packet = self.largest_post_loss_packet.max(packet_number);
+            return;
+        }
+        self.acknowledged_size = size;
+        self.largest_post_loss_packet = packet_number;
+        self.suspicious_bursts.retain(|smallest| *smallest > size);
+    }
+
+    pub(super) fn packet_lost(&mut self, packet_number: u64, size: usize) {
+        let smallest_size = match self.current_burst {
+            Some(burst) if burst.latest_packet_number + 1 == packet_number => {
+                burst.smallest_size.min(size)
+            }
+            _ => {
+                self.finish_burst();
+                size
+            }
+        };
+        self.current_burst = Some(LossBurst {
+            latest_packet_number: packet_number,
+            smallest_size,
+        });
+    }
+
+    pub(super) fn finish_losses(&mut self) -> bool {
+        self.finish_burst();
+        if self.suspicious_bursts.len() <= Self::THRESHOLD {
+            return false;
+        }
+        self.suspicious_bursts.clear();
+        true
+    }
+
+    fn finish_burst(&mut self) {
+        let Some(burst) = self.current_burst.take() else {
+            return;
+        };
+        if burst.smallest_size <= Settings::MIN_UDP_PAYLOAD_SIZE
+            || (burst.latest_packet_number < self.largest_post_loss_packet
+                && burst.smallest_size <= self.acknowledged_size)
+        {
+            return;
+        }
+        if burst.latest_packet_number > self.largest_post_loss_packet {
+            self.acknowledged_size = Settings::MIN_UDP_PAYLOAD_SIZE;
+        }
+        if self.suspicious_bursts.len() <= Self::THRESHOLD {
+            self.suspicious_bursts.push(burst.smallest_size);
+            return;
+        }
+        if let Some(smallest) = self
+            .suspicious_bursts
+            .iter_mut()
+            .min()
+            .filter(|smallest| **smallest < burst.smallest_size)
+        {
+            *smallest = burst.smallest_size;
+        }
     }
 }

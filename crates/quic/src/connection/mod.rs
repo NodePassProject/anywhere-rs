@@ -30,7 +30,7 @@ use self::{
     close::PendingClose,
     control::ControlFrame,
     ids::{ActivePath, DestinationIdTracker, LocalConnectionId, RemoteConnectionId},
-    path_validation::{PathValidation, PmtuDiscovery},
+    path_validation::{MtuBlackHoleDetector, PathValidation, PmtuDiscovery},
     space::{PacketNumberSpace, Spaces},
 };
 use crate::{
@@ -314,6 +314,7 @@ impl ConnectionBuilder {
                 path: self.path,
                 is_validated: true,
                 max_udp_payload_size: Settings::MIN_UDP_PAYLOAD_SIZE,
+                mtu_black_hole: MtuBlackHoleDetector::new(),
             },
             destination_ids: DestinationIdTracker::default(),
             path_validation: None,

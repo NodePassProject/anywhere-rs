@@ -130,6 +130,23 @@ impl UdpTransport {
         }
     }
 
+    pub fn forbid_fragmentation(&self) {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if let Ok(socket) = self.active() {
+            use nix::sys::socket::{setsockopt, sockopt::Ipv6DontFrag};
+            use rustix::net::sockopt::{
+                Ipv4PathMtuDiscovery, Ipv6PathMtuDiscovery, set_ip_mtu_discover,
+                set_ipv6_mtu_discover,
+            };
+
+            let _ = set_ip_mtu_discover(&socket, Ipv4PathMtuDiscovery::PROBE);
+            if socket.local_addr().is_ok_and(|local| local.is_ipv6()) {
+                let _ = set_ipv6_mtu_discover(&socket, Ipv6PathMtuDiscovery::PROBE);
+                let _ = setsockopt(&socket, Ipv6DontFrag, &true);
+            }
+        }
+    }
+
     pub fn diagnostics(&self) -> UdpDiagnostics {
         self.lock().diagnostics
     }
