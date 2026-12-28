@@ -126,9 +126,11 @@ impl Tunnel {
     }
 
     pub async fn path_changed(&mut self) -> io::Result<()> {
-        if self.run.is_none() {
-            return Err(closed());
-        }
+        self.run
+            .as_ref()
+            .ok_or_else(closed)?
+            .client
+            .clear_nowhere_standbys();
         let stranded = task::spawn_blocking(abandon_stranded)
             .await
             .map_err(io::Error::other)?;
@@ -166,6 +168,7 @@ impl Tunnel {
             .set_default_server(config.router.default_proxy_id());
         log_unresolved(&self.output, &config);
         run.relay.replace_config(config.clone());
+        run.client.clear_nowhere_standbys();
         run.config = config;
         Ok(())
     }

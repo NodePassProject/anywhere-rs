@@ -1,4 +1,5 @@
 use std::net::IpAddr;
+use std::time::Duration;
 
 use bytes::{BufMut, Bytes, BytesMut};
 
@@ -11,6 +12,15 @@ pub(super) const EXPORTER: &str = "EXPORTER-Nowhere-nw3-Auth";
 pub(super) const MAX_PACKET: usize = u16::MAX as usize;
 pub(super) const MAX_FLOW: u32 = 0x3fff_ffff;
 pub(super) const CLOSE_OK: u64 = 0x100;
+
+pub(super) const INVALID_REQUEST: u8 = 1;
+
+pub(super) fn standby_lifetime(key: &str) -> Duration {
+    let hash = hmac(Sha256, key.as_bytes(), &[b"nowhere/handshake-timeout"]);
+    let value = u64::from_be_bytes(hash[..8].try_into().expect("SHA256 prefix"));
+    let ms = 3000 + 100 * (value % 271);
+    Duration::from_millis((ms - 500.max(ms / 10)).min(27000))
+}
 
 pub(super) fn auth(key: &str, quic: bool, exporter: &[u8]) -> Result<Bytes> {
     if key.is_empty() || exporter.len() != 32 {
@@ -149,7 +159,7 @@ impl Target {
 pub(super) fn ready(mut data: Bytes) -> Result<Bytes> {
     match data.first() {
         Some(0) => Ok(data.split_off(1)),
-        Some(&code @ 1..=4) => Err(error(ProxyError::FlowRejected { code })),
+        Some(&code @ INVALID_REQUEST..=4) => Err(error(ProxyError::FlowRejected { code })),
         _ => Err(violation("invalid flow result")),
     }
 }

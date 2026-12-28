@@ -1,4 +1,5 @@
 mod configuration;
+mod ember;
 mod morph;
 mod pool;
 mod protocol;
