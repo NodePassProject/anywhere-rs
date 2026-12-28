@@ -2,6 +2,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use anywhere_runtime::timing::{TimerPrecision, sleep};
 use tokio::sync::{Notify, OnceCell};
 use tokio::task::AbortHandle;
 
@@ -117,7 +118,7 @@ impl Pool {
             state.cleanup = Some(
                 tokio::spawn(async move {
                     loop {
-                        tokio::time::sleep(Duration::from_secs(30)).await;
+                        sleep(Duration::from_secs(30), TimerPrecision::Relaxed).await;
                         let Some(pool) = pool.upgrade() else { return };
                         let mut state = pool.lock().unwrap_or_else(PoisonError::into_inner);
                         state.routes.retain(Route::live);

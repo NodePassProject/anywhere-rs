@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use anywhere_runtime::monotonic_clock::Instant;
 use serde::{Deserialize, Serialize};
-use tokio::time::Instant;
 
 use crate::networking::routing::RouteTarget;
 use crate::utilities::uuid::Uuid;

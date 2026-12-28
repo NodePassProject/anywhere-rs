@@ -1,7 +1,7 @@
 use std::sync::{Mutex, PoisonError};
 
+use anywhere_runtime::timing::{TimerPrecision, timeout};
 use bytes::{Bytes, BytesMut};
-use tokio::time::timeout;
 
 use super::{AnyProxyConnection, ProxyConnection};
 use crate::networking::protocols::direct::DirectProxyConnection;
@@ -13,7 +13,7 @@ pub(in crate::networking::protocols) async fn handshake_timeout<T>(
     wire: Wire,
     handshake: impl Future<Output = Result<T>>,
 ) -> Result<T> {
-    timeout(dialer.connect_timeout(), handshake)
+    timeout(dialer.connect_timeout(), TimerPrecision::Relaxed, handshake)
         .await
         .map_err(|_| AnywhereError::Proxy(wire, ProxyError::OpenTimeout))?
 }

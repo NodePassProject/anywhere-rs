@@ -69,7 +69,7 @@ impl ShadowsocksClient {
             .await
     }
 
-    async fn open_over<T: ByteTransport>(
+    async fn open_over<T: ByteTransport<Error = crate::Error>>(
         &self,
         transport: T,
         destination_host: &str,

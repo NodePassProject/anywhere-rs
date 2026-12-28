@@ -303,6 +303,8 @@ impl Stream {
 }
 
 impl ByteTransport for Stream {
+    type Error = crate::Error;
+
     fn is_ready(&self) -> bool {
         !self.closed.load(Ordering::Acquire) && self.inner.is_ready()
     }

@@ -1,8 +1,9 @@
-pub mod crypto;
 pub mod models;
 pub mod networking;
 pub mod settings;
 pub mod utilities;
+
+pub use anywhere_crypto as crypto;
 
 pub use utilities::anywhere_error::{
     AnywhereError, BinaryPayloadError, CipherError, DnsError, EchError, ProxyError, QuicError,

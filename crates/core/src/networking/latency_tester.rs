@@ -2,8 +2,9 @@ use std::future::poll_fn;
 use std::task::Poll;
 use std::time::Duration;
 
+use anywhere_runtime::monotonic_clock::Instant;
+use anywhere_runtime::timing::{TimerPrecision, timeout};
 use bytes::Bytes;
-use tokio::time::{Instant, timeout};
 
 use super::protocols::core::{AnyProxyConnection, ProxyClient, ProxyConnection, ProxyRequest};
 use super::transport::Dialer;
@@ -33,7 +34,13 @@ impl LatencyTester {
     }
 
     pub async fn test(&self, configuration: &ProxyConfiguration) -> LatencyResult {
-        match timeout(PROBE_TIMEOUT, self.probe(configuration)).await {
+        match timeout(
+            PROBE_TIMEOUT,
+            TimerPrecision::Relaxed,
+            self.probe(configuration),
+        )
+        .await
+        {
             Ok(Ok(Some(elapsed))) => LatencyResult::measured(elapsed),
             Ok(Ok(None)) => LatencyResult::Failed,
             Ok(Err(error)) => {

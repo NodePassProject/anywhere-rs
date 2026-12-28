@@ -3,9 +3,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
+use anywhere_runtime::monotonic_clock::Instant;
 use bytes::{Buf, Bytes, BytesMut};
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore, mpsc};
-use tokio::time::Instant;
 
 use super::protocol::{CLOSE_OK, MAX_FLOW, MAX_PACKET, Target, fragments};
 use super::session::Reservation;

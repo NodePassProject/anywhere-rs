@@ -2,8 +2,9 @@ use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use anywhere_runtime::monotonic_clock::Instant;
 use boring::asn1::Asn1Time;
 use boring::stack::Stack;
 use boring::x509::store::{X509Store, X509StoreBuilder};

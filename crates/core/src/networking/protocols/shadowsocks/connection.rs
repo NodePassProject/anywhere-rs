@@ -28,7 +28,7 @@ pub struct ShadowsocksConnection<T> {
     reader: Mutex<ShadowsocksAeadReader>,
 }
 
-impl<T: ByteTransport> ShadowsocksConnection<T> {
+impl<T: ByteTransport<Error = crate::Error>> ShadowsocksConnection<T> {
     pub fn new(
         transport: T,
         cipher: ShadowsocksCipher,
@@ -48,7 +48,7 @@ impl<T: ByteTransport> ShadowsocksConnection<T> {
     }
 }
 
-impl<T: ByteTransport> ProxyConnection for ShadowsocksConnection<T> {
+impl<T: ByteTransport<Error = crate::Error>> ProxyConnection for ShadowsocksConnection<T> {
     fn is_connected(&self) -> bool {
         self.transport.is_ready()
     }
@@ -93,7 +93,7 @@ impl<T: ByteTransport> ProxyConnection for ShadowsocksConnection<T> {
     }
 }
 
-pub fn open<T: ByteTransport>(
+pub fn open<T: ByteTransport<Error = crate::Error>>(
     transport: T,
     configuration: &ShadowsocksConfiguration,
     destination_host: &str,

@@ -14,7 +14,7 @@ pub struct TrojanConnection<T> {
     pending_header: Mutex<Option<Vec<u8>>>,
 }
 
-impl<T: ByteTransport> TrojanConnection<T> {
+impl<T: ByteTransport<Error = crate::Error>> TrojanConnection<T> {
     pub fn new(
         transport: T,
         password: &str,
@@ -35,7 +35,7 @@ impl<T: ByteTransport> TrojanConnection<T> {
     }
 }
 
-impl<T: ByteTransport> ProxyConnection for TrojanConnection<T> {
+impl<T: ByteTransport<Error = crate::Error>> ProxyConnection for TrojanConnection<T> {
     fn is_connected(&self) -> bool {
         self.transport.is_ready()
     }

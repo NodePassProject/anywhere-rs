@@ -3,10 +3,10 @@ mod frame;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use anywhere_runtime::timing::{TimerPrecision, sleep};
 use bytes::Bytes;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
-use tokio::time::sleep;
 
 use super::http_upgrade::Upgrade;
 use crate::models::WebSocketConfiguration;
@@ -41,7 +41,7 @@ pub async fn connect(
         let period = Duration::from_secs(u64::from(settings.heartbeat_period));
         tokio::spawn(async move {
             loop {
-                sleep(period).await;
+                sleep(period, TimerPrecision::Relaxed).await;
                 if transport.send(encode(PING, &[])).await.is_err() {
                     break;
                 }
@@ -113,6 +113,8 @@ impl Drop for WebSocket {
 }
 
 impl ByteTransport for WebSocket {
+    type Error = crate::Error;
+
     fn is_ready(&self) -> bool {
         !self.closed.load(Ordering::Acquire) && self.transport.is_ready()
     }

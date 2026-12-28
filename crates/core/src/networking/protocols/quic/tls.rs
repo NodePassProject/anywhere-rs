@@ -1,11 +1,12 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anywhere_quic::{
     CipherSuite, EncryptionLevel, HandshakeAction, TlsAlert, TlsError, TlsProvider,
 };
+use anywhere_runtime::monotonic_clock::Instant;
 use boring::mlkem::{Algorithm, MlKemPrivateKey, MlKemPublicKey};
 use boring::pkey::{PKey, Public};
 use boring::x509::X509;
@@ -19,6 +20,7 @@ use crate::crypto::{CryptoError, random, x25519};
 use crate::networking::protocols::tls::client_hello_builder::{
     QUIC_SIGNATURE_ALGORITHMS, build_quic_client_hello,
 };
+use crate::networking::protocols::tls::client_hello_retry::RetryAnswer;
 use crate::networking::protocols::tls::key_derivation::{
     HELLO_RETRY_REQUEST_RANDOM, Tls13CipherSuite, binder_key, derive_application_secrets,
     derive_resumed_handshake_secrets, export_keying_material, finished_verify_data,
@@ -37,6 +39,7 @@ const FINISHED: u8 = 20;
 const EXTENSION_ALPN: u16 = 0x0010;
 const EXTENSION_PRE_SHARED_KEY: u16 = 0x0029;
 const EXTENSION_SUPPORTED_VERSIONS: u16 = 0x002B;
+const EXTENSION_COOKIE: u16 = 0x002C;
 const EXTENSION_KEY_SHARE: u16 = 0x0033;
 const EXTENSION_TRANSPORT_PARAMETERS: u16 = 0x0039;
 
@@ -178,6 +181,7 @@ pub(super) struct QuicTls {
     buffer: Vec<u8>,
     buffer_level: Option<EncryptionLevel>,
     offered: Option<SessionTicket>,
+    retry: Option<RetryAnswer>,
     psk_accepted: bool,
     keys: Option<HandshakeKeys>,
     remote_parameters: bool,
@@ -245,6 +249,7 @@ impl QuicTls {
             buffer: Vec::new(),
             buffer_level: None,
             offered: None,
+            retry: None,
             psk_accepted: false,
             keys: None,
             remote_parameters: false,
@@ -339,11 +344,7 @@ impl QuicTls {
                 "ServerHello legacy version 0x{legacy_version:04x} (expected 0x0303)"
             )));
         }
-        if body[2..34] == HELLO_RETRY_REQUEST_RANDOM {
-            return Err(handshake_failure(
-                "server sent HelloRetryRequest (unsupported)",
-            ));
-        }
+        let retry_request = body[2..34] == HELLO_RETRY_REQUEST_RANDOM;
         if body[34] != 0 {
             return Err(handshake_failure(format!(
                 "ServerHello echoed non-empty legacy session ID ({} bytes)",
@@ -369,8 +370,17 @@ impl QuicTls {
 
         let mut key_share = None;
         let mut version = None;
+        let mut retry_group = None;
+        let mut cookie = None;
         for (kind, data) in extensions(body, offset, extensions_len.into(), "ServerHello")? {
             match kind {
+                EXTENSION_KEY_SHARE if retry_request && data.len() == 2 => {
+                    retry_group = Some(u16::from_be_bytes([data[0], data[1]]));
+                }
+                EXTENSION_COOKIE if retry_request && data.len() > 2 => {
+                    let cookie_len = usize::from(u16::from_be_bytes([data[0], data[1]]));
+                    cookie = data.get(2..).filter(|cookie| cookie.len() == cookie_len);
+                }
                 EXTENSION_KEY_SHARE if data.len() >= 4 => {
                     let group = u16::from_be_bytes([data[0], data[1]]);
                     let key_len = usize::from(u16::from_be_bytes([data[2], data[3]]));
@@ -403,6 +413,9 @@ impl QuicTls {
                 ));
             }
         }
+        if retry_request {
+            return self.hello_retry_request(body.len(), code, retry_group, cookie, actions);
+        }
         if self.psk_accepted && self.offered.as_ref().map(|ticket| ticket.suite) != Some(suite) {
             return Err(handshake_failure(format!(
                 "PSK accepted but cipher suite 0x{code:04x} differs from ticket suite 0x{:04x}",
@@ -413,13 +426,21 @@ impl QuicTls {
         }
         let (group, key) = key_share
             .ok_or_else(|| handshake_failure("ServerHello missing key_share extension"))?;
-        let shared = match group {
-            GROUP_X25519 => <&[u8; x25519::KEY_LEN]>::try_from(key)
+        if let Some(retry) = &self.retry {
+            retry.confirm(code, group).map_err(handshake_failure)?;
+        }
+        let retried = self
+            .retry
+            .as_ref()
+            .and_then(|retry| retry.key_share.as_ref());
+        let shared = match (retried, group) {
+            (Some(key_share), _) => key_share.agree(key),
+            (None, GROUP_X25519) => <&[u8; x25519::KEY_LEN]>::try_from(key)
                 .map_err(|_| CryptoError)
                 .and_then(|public| x25519::key_agreement(&self.x25519.private_key, public))
                 .map(|shared| shared.to_vec()),
-            GROUP_SECP256R1 => self.p256.key_agreement(key),
-            GROUP_X25519_MLKEM768 => {
+            (None, GROUP_SECP256R1) => self.p256.key_agreement(key),
+            (None, GROUP_X25519_MLKEM768) => {
                 let wrong_length = || {
                     handshake_failure(format!("X25519MLKEM768 key share has {} bytes", key.len()))
                 };
@@ -435,7 +456,7 @@ impl QuicTls {
                             .map(|shared| [&mlkem[..], &shared[..]].concat())
                     })
             }
-            _ => {
+            (None, _) => {
                 return Err(handshake_failure(format!(
                     "server chose unsupported key-share group 0x{group:04x}"
                 )));
@@ -470,6 +491,38 @@ impl QuicTls {
             server_secret: secrets.server_traffic_secret,
         });
         self.phase = Phase::ServerHelloReceived;
+        Ok(())
+    }
+
+    fn hello_retry_request(
+        &mut self,
+        body_len: usize,
+        cipher_suite: u16,
+        group: Option<u16>,
+        cookie: Option<&[u8]>,
+        actions: &mut Vec<HandshakeAction>,
+    ) -> Result<(), TlsError> {
+        if self.retry.is_some() {
+            return Err(unexpected("second HelloRetryRequest"));
+        }
+        if self.offered.is_some() {
+            return Err(handshake_failure(
+                "server sent HelloRetryRequest for a ClientHello that offers a session ticket",
+            ));
+        }
+        let request_len = 4 + body_len;
+        let (client_hello, request) = self
+            .transcript
+            .split_at_checked(self.transcript.len().saturating_sub(request_len))
+            .ok_or_else(|| handshake_failure("ClientHello cannot be read back"))?;
+        let mut answer = RetryAnswer::new(client_hello, request, cipher_suite, group, cookie)
+            .map_err(handshake_failure)?;
+        self.transcript = std::mem::take(&mut answer.transcript);
+        actions.push(HandshakeAction::SendCryptoData {
+            data: answer.client_hello.clone(),
+            level: EncryptionLevel::Initial,
+        });
+        self.retry = Some(answer);
         Ok(())
     }
 

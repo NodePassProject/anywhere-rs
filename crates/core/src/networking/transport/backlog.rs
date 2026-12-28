@@ -1,6 +1,8 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, OnceLock, PoisonError, RwLock};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, PoisonError, RwLock};
+use std::time::Duration;
+
+use anywhere_runtime::monotonic_clock;
 
 const SIGNAL_INTERVAL: Duration = Duration::from_millis(5);
 
@@ -11,9 +13,7 @@ static INSTALLED: AtomicBool = AtomicBool::new(false);
 static SIGNALLED_AT: AtomicU64 = AtomicU64::new(0);
 
 fn elapsed_nanos() -> u64 {
-    static START: OnceLock<Instant> = OnceLock::new();
-    let elapsed = START.get_or_init(Instant::now).elapsed();
-    u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX).max(1)
+    monotonic_clock::nanoseconds().max(1)
 }
 
 pub fn set_backlog_hook(hook: Option<Hook>) {

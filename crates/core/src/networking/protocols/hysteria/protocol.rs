@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::time::Duration;
 
+use anywhere_runtime::monotonic_clock::Instant;
 use bytes::{Buf, BufMut, Bytes, BytesMut};
-use tokio::time::Instant;
 
 use super::{error, invalid, violation};
 use crate::crypto::random;

@@ -17,12 +17,13 @@ use anywhere_core::utilities::log_buffer::LogBuffer;
 use anywhere_engine::{
     FlowReport, OutboundPacket, PacketReceiver, ThroughputTest, Tunnel, TunnelConfig, TunnelStats,
 };
+use anywhere_runtime::monotonic_clock::Instant;
+use anywhere_runtime::timing::{TimerPrecision, sleep_until};
 #[cfg(unix)]
 use tokio::io::unix::AsyncFd;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task;
-use tokio::time::{Instant, sleep_until};
 
 pub use port::PacketPort;
 pub use profile::{ResolverHandle, TunnelProfile};
@@ -416,7 +417,7 @@ async fn receive(
             finished = &mut *transmitter => {
                 return finished.unwrap_or_else(|error| Err(io::Error::other(error)));
             }
-            () = sleep_until(due), if deferred.is_some() => {
+            () = sleep_until(due, TimerPrecision::Prompt), if deferred.is_some() => {
                 if let Some((dialer, config)) = deferred.take() {
                     restarted = Some(Instant::now());
                     if restart(tunnel, dialer, config).await.is_ok() { let _ = egress.send(Egress::Discard); }

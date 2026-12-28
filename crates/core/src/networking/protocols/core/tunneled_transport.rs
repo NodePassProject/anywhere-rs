@@ -16,6 +16,8 @@ impl TunneledTransport {
 }
 
 impl ByteTransport for TunneledTransport {
+    type Error = crate::Error;
+
     fn is_ready(&self) -> bool {
         self.tunnel.is_connected()
     }

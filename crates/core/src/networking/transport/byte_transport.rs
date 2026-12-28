@@ -3,35 +3,12 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+pub use anywhere_base::ByteTransport;
 use bytes::Bytes;
 
-use crate::Result;
+use crate::{Error, Result};
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-
-pub trait ByteTransport: Send + Sync + 'static {
-    fn is_ready(&self) -> bool {
-        true
-    }
-
-    fn send(&self, data: Bytes) -> impl Future<Output = Result<()>> + Send;
-
-    fn receive(&self) -> impl Future<Output = Result<Option<Bytes>>> + Send;
-
-    fn send_direct(&self, data: Bytes) -> impl Future<Output = Result<()>> + Send {
-        self.send(data)
-    }
-
-    fn receive_direct(&self) -> impl Future<Output = Result<Option<Bytes>>> + Send {
-        self.receive()
-    }
-
-    fn send_now(&self, _data: &[u8]) -> bool {
-        false
-    }
-
-    fn cancel(&self);
-}
 
 trait ErasedByteTransport: Send + Sync {
     fn is_ready(&self) -> bool;
@@ -43,7 +20,7 @@ trait ErasedByteTransport: Send + Sync {
     fn cancel(&self);
 }
 
-impl<T: ByteTransport> ErasedByteTransport for T {
+impl<T: ByteTransport<Error = Error>> ErasedByteTransport for T {
     fn is_ready(&self) -> bool {
         ByteTransport::is_ready(self)
     }
@@ -77,12 +54,14 @@ impl<T: ByteTransport> ErasedByteTransport for T {
 pub struct AnyByteTransport(Arc<dyn ErasedByteTransport>);
 
 impl AnyByteTransport {
-    pub fn new(transport: impl ByteTransport) -> Self {
+    pub fn new(transport: impl ByteTransport<Error = Error>) -> Self {
         Self(Arc::new(transport))
     }
 }
 
 impl ByteTransport for AnyByteTransport {
+    type Error = Error;
+
     fn is_ready(&self) -> bool {
         self.0.is_ready()
     }

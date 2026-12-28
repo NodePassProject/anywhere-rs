@@ -4,10 +4,10 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use anywhere_runtime::monotonic_clock::Instant;
 use rustix::fd::BorrowedFd;
 use tokio::runtime::Handle;
 use tokio::sync::{OnceCell, watch};
-use tokio::time::Instant;
 
 pub use super::policy::DnsFamily;
 use super::policy::{Lookup, no_addresses};

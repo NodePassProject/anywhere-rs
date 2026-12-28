@@ -1,11 +1,20 @@
 # anywhere-crypto
 
-The BoringSSL primitives that [`boring`](https://crates.io/crates/boring) does not expose through its
-safe interface, for the Rust crates of Anywhere on Linux and Android. Each one is a thin wrapper around
-the BoringSSL function; no cryptography is implemented here.
+The cryptographic primitives of the Rust crates of Anywhere, all of them on BoringSSL. No cryptography
+is implemented here.
 
-This crate and `anywhere-ioctl` are the only ones of the family that contain `unsafe` code, so that the
-others can forbid it.
+| Module | Holds |
+| --- | --- |
+| `aead`, `aes`, `cbc` | AES-GCM, ChaCha20-Poly1305 and XChaCha20-Poly1305, the AES block cipher and CBC |
+| `digest` | Hashes, HMAC, HKDF and constant-time comparison |
+| `ec`, `ecdh`, `x25519` | Key agreement on P-256, P-384, P-521 and X25519 |
+| `signature`, `rsa` | Signature verification against a certificate, and RSA encryption |
+| `hpke` | HPKE senders |
+| `random` | Random bytes |
+| `chacha20` | The bare ChaCha20 keystream, which [`boring`](https://crates.io/crates/boring) does not expose through its safe interface |
+
+`chacha20` is the only module that contains `unsafe` code; every other module forbids it. This crate
+and `anywhere-ioctl` are the only ones of the family that contain any, so that the others can forbid it.
 
 ## ChaCha20
 

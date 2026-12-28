@@ -5,16 +5,17 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "BoringSSL primitives that the boring crate does not expose"
+description = "The cryptographic primitives of Anywhere, on BoringSSL"
 readme = "README.md"
 keywords = ["chacha20", "boringssl", "crypto"]
 categories = ["cryptography"]
 
 [dependencies]
+boring = { version = "5.7", features = ["mlkem"] }
 boring-sys = "5"
 
-# The only crate that calls into BoringSSL directly, so it cannot inherit the
-# workspace-wide `unsafe_code = "forbid"`.
+# `chacha20` calls into BoringSSL directly, so the crate cannot inherit the
+# workspace-wide `unsafe_code = "forbid"`; every other module forbids it itself.
 [lints.rust]
 missing_debug_implementations = "warn"
 

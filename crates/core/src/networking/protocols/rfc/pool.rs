@@ -2,7 +2,8 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use tokio::time::{Instant, sleep};
+use anywhere_runtime::monotonic_clock::Instant;
+use anywhere_runtime::timing::{TimerPrecision, sleep};
 
 use crate::models::ProxyConfiguration;
 use crate::networking::protocols::http2::Client;
@@ -99,7 +100,7 @@ impl Pool {
         let weak = Arc::downgrade(&self.0);
         tokio::spawn(async move {
             loop {
-                sleep(Duration::from_secs(30)).await;
+                sleep(Duration::from_secs(30), TimerPrecision::Relaxed).await;
                 let Some(pool) = weak.upgrade() else { break };
                 let mut state = pool.lock().unwrap_or_else(PoisonError::into_inner);
                 let now = Instant::now();

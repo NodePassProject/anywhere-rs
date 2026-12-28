@@ -11,10 +11,11 @@ use anywhere_core::networking::routing::{RouteMatch, RouteTarget};
 use anywhere_core::settings::QuicPolicy;
 use anywhere_core::utilities::log_buffer::{LogEntry, LogLevel};
 use anywhere_ip::{InboundDatagram, Unreachable};
+use anywhere_runtime::monotonic_clock::Instant;
 use bytes::Bytes;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::task::{AbortHandle, Id, JoinSet};
-use tokio::time::{Instant, timeout};
+use tokio::time::timeout;
 
 use crate::journal::{Meter, now};
 use crate::relay::{Action, Connection, PRESSURE_LOG_INTERVAL, Plan, Relay, Target, Throttle};

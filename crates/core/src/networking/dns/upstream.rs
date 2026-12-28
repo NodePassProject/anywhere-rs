@@ -2,9 +2,9 @@ use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 use std::time::Duration;
 
+use anywhere_runtime::timing::{TimerPrecision, timeout};
 use bytes::{Bytes, BytesMut};
 use http::{Request, StatusCode, Uri, header};
-use tokio::time::timeout;
 
 use super::{
     DnsAnswer, DnsQuestion, SyntheticAddressPool, bare, build_query, failed, malformed,
@@ -137,9 +137,13 @@ impl DnsUpstream {
                 }
             }
         };
-        let response = timeout(QUERY_TIMEOUT.min(dialer.connect_timeout()), exchange)
-            .await
-            .map_err(|_| AnywhereError::Dns(DnsError::TimedOut { host: host.into() }))??;
+        let response = timeout(
+            QUERY_TIMEOUT.min(dialer.connect_timeout()),
+            TimerPrecision::Relaxed,
+            exchange,
+        )
+        .await
+        .map_err(|_| AnywhereError::Dns(DnsError::TimedOut { host: host.into() }))??;
         parse_response(&response, &question)
     }
 }
@@ -184,7 +188,7 @@ async fn udp(dialer: &Dialer, addr: SocketAddr, packet: Bytes) -> Result<Bytes> 
     }
 }
 
-async fn framed(stream: &impl ByteTransport, packet: &[u8]) -> Result<Bytes> {
+async fn framed(stream: &impl ByteTransport<Error = crate::Error>, packet: &[u8]) -> Result<Bytes> {
     let mut data = BytesMut::with_capacity(packet.len() + 2);
     data.extend_from_slice(&(packet.len() as u16).to_be_bytes());
     data.extend_from_slice(packet);

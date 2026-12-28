@@ -2,9 +2,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
+use anywhere_runtime::monotonic_clock::Instant;
+use anywhere_runtime::timing::{TimerPrecision, sleep};
 use bytes::Bytes;
 use tokio::task::AbortHandle;
-use tokio::time::{Instant, interval};
 
 use super::morph::{MorphCodec, MorphPacket};
 use super::protocol::{self, CLOSE_OK, EXPORTER, Request};
@@ -17,6 +18,8 @@ use crate::networking::protocols::quic::{
 };
 use crate::networking::transport::{AnyByteTransport, DatagramTransport, Dialer};
 use crate::{ProxyError, Result, Traced, Wire};
+
+const EXPIRY_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 
 struct Carrier<T> {
     inner: T,
@@ -169,7 +172,8 @@ impl Session {
 
     async fn run(session: Weak<Self>, connection: QuicConnection, auth: QuicStream) {
         let mut watch_auth = true;
-        let mut tick = interval(Duration::from_secs(5));
+        let tick = sleep(EXPIRY_CHECK_INTERVAL, TimerPrecision::Relaxed);
+        tokio::pin!(tick);
         loop {
             tokio::select! {
                 result = auth.receive(), if watch_auth => {
@@ -183,7 +187,8 @@ impl Session {
                     let Ok(packet) = result else { break };
                     if let Some(current) = session.upgrade() { current.routes().dispatch(packet); }
                 }
-                _ = tick.tick() => {
+                () = &mut tick => {
+                    tick.set(sleep(EXPIRY_CHECK_INTERVAL, TimerPrecision::Relaxed));
                     if session.upgrade().is_some_and(|current| current.expire()) {
                         connection.close_with_error(CLOSE_OK, "idle");
                         break;

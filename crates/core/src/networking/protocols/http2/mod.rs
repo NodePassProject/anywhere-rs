@@ -6,12 +6,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use anywhere_runtime::timing::{TimerPrecision, sleep, timeout};
 use bytes::Bytes;
 use h2::client::{Builder, SendRequest};
 use http::{Request, Version};
 use tokio::sync::Mutex;
 use tokio::task::AbortHandle;
-use tokio::time::{sleep, timeout};
 
 use self::io::TransportIo;
 use crate::networking::transport::AnyByteTransport;
@@ -69,9 +69,14 @@ impl Client {
             {
                 let monitor = async move {
                     loop {
-                        sleep(interval).await;
+                        sleep(interval, TimerPrecision::Relaxed).await;
                         if !matches!(
-                            timeout(deadline, ping.ping(h2::Ping::opaque())).await,
+                            timeout(
+                                deadline,
+                                TimerPrecision::Relaxed,
+                                ping.ping(h2::Ping::opaque())
+                            )
+                            .await,
                             Ok(Ok(_))
                         ) {
                             break;

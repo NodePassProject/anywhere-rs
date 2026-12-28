@@ -55,7 +55,7 @@ pub(super) struct VlessConnection<T> {
     response: Mutex<Response>,
 }
 
-impl<T: ByteTransport> VlessConnection<T> {
+impl<T: ByteTransport<Error = crate::Error>> VlessConnection<T> {
     pub fn established(transport: T, initial_len: usize, udp: bool) -> AnyProxyConnection {
         AnyProxyConnection::with_bytes_sent(
             Self {
@@ -68,7 +68,7 @@ impl<T: ByteTransport> VlessConnection<T> {
     }
 }
 
-impl<T: ByteTransport> ProxyConnection for VlessConnection<T> {
+impl<T: ByteTransport<Error = crate::Error>> ProxyConnection for VlessConnection<T> {
     async fn send_direct_raw(&self, data: Bytes) -> Result<()> {
         self.transport.send_direct(data).await
     }

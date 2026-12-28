@@ -13,5 +13,8 @@ categories = ["network-programming"]
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 rustix = { version = "1", features = ["event", "thread", "time"] }
 
+[dev-dependencies]
+anywhere-test-support.workspace = true
+
 [lints]
 workspace = true

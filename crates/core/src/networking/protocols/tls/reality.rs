@@ -1,8 +1,12 @@
 use boring::pkey::Id;
 use boring::x509::X509;
 
-use super::client::{TlsClient, handshake_failed};
-use super::record_connection::TlsRecordConnection;
+use std::time::Duration;
+
+use anywhere_runtime::timing::{TimerPrecision, timeout};
+use anywhere_tls::{TlsAuthentication, TlsCustomization};
+
+use super::TlsRecordConnection;
 use crate::crypto::aead::{Aead, AeadAlgorithm, TAG_LEN};
 use crate::crypto::digest::{HashAlgorithm, constant_time_eq, hkdf_expand, hkdf_extract, hmac};
 use crate::crypto::x25519;
@@ -14,6 +18,7 @@ use crate::{
 };
 
 const VERSION: [u8; 3] = [26, 9, 9];
+const MAX_HANDSHAKE_DURATION: Duration = Duration::from_secs(30);
 const SESSION_ID_OFFSET: usize = 4 + 2 + 32 + 1;
 
 #[derive(Clone, Debug)]
@@ -23,7 +28,7 @@ pub struct RealityClient {
     short_id: [u8; 8],
 }
 
-pub(super) fn reality_failure(failure: RealityError) -> Error {
+fn reality_failure(failure: RealityError) -> Error {
     AnywhereError::Tls(TlsError::Reality(failure)).into()
 }
 
@@ -93,26 +98,38 @@ impl RealityClient {
         self.handshake(dialer, transport, endpoint).await
     }
 
-    pub async fn handshake<T: ByteTransport>(
+    pub async fn handshake<T: ByteTransport<Error = crate::Error>>(
         &self,
         dialer: &Dialer,
         transport: T,
         endpoint: Option<String>,
     ) -> Result<TlsRecordConnection<T>> {
-        TlsClient::new(self.tls.clone(), dialer.clone())
-            .establish(transport, Some(self))
-            .await
-            .map(TlsRecordConnection::into_reality)
-            .traced(LogScope::REALITY, "handshake", endpoint)
+        let deadline = dialer.connect_timeout().min(MAX_HANDSHAKE_DURATION);
+        let client = anywhere_tls::TlsClient::new(self.tls.clone(), dialer.clone());
+        let handshake = Handshake { client: self };
+        timeout(
+            deadline,
+            TimerPrecision::Relaxed,
+            client.handshake_with(transport, &handshake),
+        )
+        .await
+        .unwrap_or_else(|_| Err(handshake_failed("handshake timed out").into()))
+        .traced(LogScope::REALITY, "handshake", endpoint)
     }
+}
 
-    pub(super) fn authenticate(
+struct Handshake<'a> {
+    client: &'a RealityClient,
+}
+
+impl TlsCustomization for Handshake<'_> {
+    fn authenticate(
         &self,
         hello: &mut [u8],
         random: &[u8; 32],
         key: &x25519::KeyPair,
-    ) -> Result<Authentication> {
-        let secret = x25519::key_agreement(&key.private_key, &self.public_key)
+    ) -> anywhere_tls::Result<Box<dyn TlsAuthentication>> {
+        let secret = x25519::key_agreement(&key.private_key, &self.client.public_key)
             .map_err(|_| handshake_failed("invalid Reality peer key"))?;
         let prk = hkdf_extract(HashAlgorithm::Sha256, &random[..20], &secret);
         let mut auth_key = [0; 32];
@@ -120,7 +137,7 @@ impl RealityClient {
         let mut payload = [0; 16];
         payload[..3].copy_from_slice(&VERSION);
         payload[4..8].copy_from_slice(&(unix_time() as u32).to_be_bytes());
-        payload[8..].copy_from_slice(&self.short_id);
+        payload[8..].copy_from_slice(&self.client.short_id);
         let mut tag = [0; TAG_LEN];
         Aead::new(AeadAlgorithm::Aes256Gcm, &auth_key)
             .and_then(|mut cipher| {
@@ -131,20 +148,30 @@ impl RealityClient {
         session_id[..16].copy_from_slice(&payload);
         session_id[16..].copy_from_slice(&tag);
         hello[SESSION_ID_OFFSET..SESSION_ID_OFFSET + session_id.len()].copy_from_slice(&session_id);
-        Ok(Authentication {
+        Ok(Box::new(Authentication {
             auth_key,
             session_id,
-        })
+        }))
     }
 }
 
-pub(super) struct Authentication {
-    auth_key: [u8; 32],
-    pub session_id: [u8; 32],
+fn handshake_failed(detail: &str) -> TlsError {
+    TlsError::HandshakeFailed {
+        detail: detail.into(),
+    }
 }
 
-impl Authentication {
-    pub fn verify(&self, der: &[u8]) -> bool {
+struct Authentication {
+    auth_key: [u8; 32],
+    session_id: [u8; 32],
+}
+
+impl TlsAuthentication for Authentication {
+    fn session_id(&self) -> &[u8] {
+        &self.session_id
+    }
+
+    fn verify(&self, der: &[u8]) -> bool {
         let Ok(certificate) = X509::from_der(der) else {
             return false;
         };

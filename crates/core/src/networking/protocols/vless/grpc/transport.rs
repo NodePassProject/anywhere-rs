@@ -213,6 +213,8 @@ fn decode_message(mut input: &[u8]) -> String {
 }
 
 impl ByteTransport for GrpcTransport {
+    type Error = crate::Error;
+
     fn is_ready(&self) -> bool {
         self.stream.is_ready()
     }

@@ -248,7 +248,7 @@ pub struct Shadowsocks2022Connection<T> {
     receive_state: Mutex<ReceiveState>,
 }
 
-impl<T: ByteTransport> Shadowsocks2022Connection<T> {
+impl<T: ByteTransport<Error = crate::Error>> Shadowsocks2022Connection<T> {
     pub fn new(
         transport: T,
         cipher: ShadowsocksCipher,
@@ -278,7 +278,7 @@ impl<T: ByteTransport> Shadowsocks2022Connection<T> {
     }
 }
 
-impl<T: ByteTransport> ProxyConnection for Shadowsocks2022Connection<T> {
+impl<T: ByteTransport<Error = crate::Error>> ProxyConnection for Shadowsocks2022Connection<T> {
     fn is_connected(&self) -> bool {
         self.transport.is_ready()
     }

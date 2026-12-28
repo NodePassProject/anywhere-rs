@@ -24,8 +24,8 @@ use anywhere_core::{
 use anywhere_ip::{
     ConnectionError, PendingConnection, TcpStream, Unreachable, Verdict as Admission,
 };
+use anywhere_runtime::timing::{TimerPrecision, timeout};
 use bytes::Bytes;
-use tokio::time::timeout;
 
 use crate::journal::{Meter, now};
 use crate::output::Output;
@@ -608,9 +608,13 @@ impl Relay {
                 Unreachable::Host
             })
         };
-        let result = timeout(current.handshake_timeout, Box::pin(attempt))
-            .await
-            .unwrap_or(Err(Unreachable::Network));
+        let result = timeout(
+            current.handshake_timeout,
+            TimerPrecision::Relaxed,
+            Box::pin(attempt),
+        )
+        .await
+        .unwrap_or(Err(Unreachable::Network));
         let scope = match flow.command {
             ProxyEndpointCommand::Tcp => LogScope::TCP,
             ProxyEndpointCommand::Udp => LogScope::UDP,

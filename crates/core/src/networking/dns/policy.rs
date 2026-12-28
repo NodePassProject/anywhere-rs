@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 
-use tokio::time::timeout;
+use anywhere_runtime::timing::{TimerPrecision, timeout};
 
 use super::upstream::QUERY_TIMEOUT;
 use super::{
@@ -174,9 +174,13 @@ impl DnsPolicy {
                 }
             }
         };
-        timeout(QUERY_TIMEOUT.min(dialer.connect_timeout()), operation)
-            .await
-            .map_err(|_| AnywhereError::Dns(DnsError::TimedOut { host: host.into() }))?
+        timeout(
+            QUERY_TIMEOUT.min(dialer.connect_timeout()),
+            TimerPrecision::Relaxed,
+            operation,
+        )
+        .await
+        .map_err(|_| AnywhereError::Dns(DnsError::TimedOut { host: host.into() }))?
     }
 }
 
@@ -213,20 +217,28 @@ pub async fn query_server(dialer: &Dialer, host: &str, server: SocketAddr) -> Re
     let upstream = DnsUpstream::Udp(server);
     let lookup = Lookup::Addresses(DnsFamily::Both);
     let exchange = exchange(dialer, host, lookup, &upstream, None);
-    let answer = timeout(QUERY_TIMEOUT.min(dialer.connect_timeout()), exchange)
-        .await
-        .map_err(|_| AnywhereError::Dns(DnsError::TimedOut { host: host.into() }))??;
+    let answer = timeout(
+        QUERY_TIMEOUT.min(dialer.connect_timeout()),
+        TimerPrecision::Relaxed,
+        exchange,
+    )
+    .await
+    .map_err(|_| AnywhereError::Dns(DnsError::TimedOut { host: host.into() }))??;
     Ok(answer.addresses)
 }
 
 pub async fn query_server_ech(dialer: &Dialer, host: &str, server: SocketAddr) -> Option<Vec<u8>> {
     let upstream = DnsUpstream::Udp(server);
     let exchange = exchange(dialer, host, Lookup::Ech, &upstream, None);
-    timeout(QUERY_TIMEOUT.min(dialer.connect_timeout()), exchange)
-        .await
-        .ok()?
-        .ok()?
-        .ech_config_list
+    timeout(
+        QUERY_TIMEOUT.min(dialer.connect_timeout()),
+        TimerPrecision::Relaxed,
+        exchange,
+    )
+    .await
+    .ok()?
+    .ok()?
+    .ech_config_list
 }
 
 pub(super) fn no_addresses(host: &str) -> Error {

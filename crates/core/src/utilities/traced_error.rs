@@ -1,6 +1,6 @@
 use std::fmt;
 
-use super::anywhere_error::AnywhereError;
+use super::anywhere_error::{AnywhereError, TlsError};
 use super::log_scope::LogScope;
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -82,6 +82,12 @@ impl Error {
             parts.push(self.root.to_string());
         }
         parts.join(" ← ")
+    }
+}
+
+impl From<TlsError> for Error {
+    fn from(failure: TlsError) -> Self {
+        AnywhereError::Tls(failure).into()
     }
 }
 

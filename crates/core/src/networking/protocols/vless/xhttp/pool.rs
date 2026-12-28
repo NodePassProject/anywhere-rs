@@ -3,9 +3,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use anywhere_runtime::monotonic_clock::Instant;
+use anywhere_runtime::timing::{TimerPrecision, sleep};
 use http::Version;
 use tokio::sync::OnceCell;
-use tokio::time::{Instant, sleep};
 
 use super::{Redial, invalid, violation};
 use crate::crypto::random;
@@ -303,7 +304,7 @@ impl Pool {
         let weak = Arc::downgrade(&self.registry);
         tokio::spawn(async move {
             loop {
-                sleep(SWEEP_INTERVAL).await;
+                sleep(SWEEP_INTERVAL, TimerPrecision::Relaxed).await;
                 let Some(registry) = weak.upgrade() else {
                     break;
                 };

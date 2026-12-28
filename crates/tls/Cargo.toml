@@ -1,0 +1,25 @@
+[package]
+name = "anywhere-tls"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The TLS 1.3 and 1.2 clients of Anywhere"
+
+[dependencies]
+anywhere-base.workspace = true
+anywhere-crypto.workspace = true
+boring = { version = "5.7", features = ["mlkem"] }
+brotli-decompressor = "5"
+bytes = "1"
+miniz_oxide = "0.8"
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["sync"] }
+
+[dev-dependencies]
+anywhere-test-support.workspace = true
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "time"] }
+
+[lints]
+workspace = true

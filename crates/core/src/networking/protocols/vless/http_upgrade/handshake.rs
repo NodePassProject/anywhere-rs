@@ -2,8 +2,8 @@ use std::fmt::Write;
 use std::net::Ipv6Addr;
 use std::time::Duration;
 
+use anywhere_runtime::timing::{TimerPrecision, timeout};
 use bytes::Bytes;
-use tokio::time::timeout;
 
 use crate::crypto::digest::{HashAlgorithm, digest};
 use crate::crypto::random;
@@ -45,9 +45,13 @@ impl Upgrade<'_> {
     ) -> Result<AnyByteTransport> {
         let handshake = async {
             let request = self.request(fallback_host)?;
-            timeout(Duration::from_secs(30), request.exchange(&transport))
-                .await
-                .map_err(|_| request.failed("handshake timed out"))?
+            timeout(
+                Duration::from_secs(30),
+                TimerPrecision::Relaxed,
+                request.exchange(&transport),
+            )
+            .await
+            .map_err(|_| request.failed("handshake timed out"))?
         };
         handshake.await.inspect_err(|_| transport.cancel())
     }

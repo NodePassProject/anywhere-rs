@@ -2,10 +2,11 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
+use anywhere_runtime::monotonic_clock::Instant;
+use anywhere_runtime::timing::{TimerPrecision, sleep};
 use bytes::{Bytes, BytesMut};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::AbortHandle;
-use tokio::time::Instant;
 
 use super::padding::Scheme;
 use super::protocol::{
@@ -102,7 +103,7 @@ impl Session {
             let weak = Arc::downgrade(self);
             state.watchdog = Some(
                 tokio::spawn(async move {
-                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    sleep(Duration::from_secs(3), TimerPrecision::Relaxed).await;
                     if let Some(session) = weak.upgrade() {
                         let mut state = session.lock();
                         if state.id == id && state.watchdog.is_some() {

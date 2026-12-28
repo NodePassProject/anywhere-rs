@@ -517,6 +517,8 @@ impl Session {
 }
 
 impl ByteTransport for Session {
+    type Error = crate::Error;
+
     fn is_ready(&self) -> bool {
         self.failure.borrow().is_none() && self.download.is_ready()
     }

@@ -2,10 +2,10 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use anywhere_quic::{Connection, Instant, Path};
+use anywhere_runtime::timing::{TimerPrecision, timeout};
 use bytes::Bytes;
 use rustix::io::Errno;
 use tokio::sync::{oneshot, watch};
-use tokio::time::timeout;
 
 use super::driver::Shared;
 use super::{QuicConnection, connection_error, quic_error};
@@ -397,7 +397,7 @@ impl QuicConnection {
                 network.codec.clone(),
             ))
         })?;
-        timeout(dialer.connect_timeout(), async {
+        timeout(dialer.connect_timeout(), TimerPrecision::Relaxed, async {
             shared
                 .wait(&shared.status, |session| {
                     Ok(session.engine.is_handshake_confirmed().then_some(()))

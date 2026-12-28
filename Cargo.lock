@@ -61,6 +61,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "anywhere-base"
+version = "3.0.0"
+dependencies = [
+ "bytes",
+]
+
+[[package]]
 name = "anywhere-bindgen"
 version = "3.0.0"
 dependencies = [
@@ -71,7 +78,12 @@ dependencies = [
 name = "anywhere-core"
 version = "3.0.0"
 dependencies = [
+ "anywhere-base",
+ "anywhere-crypto",
  "anywhere-quic",
+ "anywhere-runtime",
+ "anywhere-test-support",
+ "anywhere-tls",
  "blake2",
  "blake3",
  "boring",
@@ -95,6 +107,7 @@ dependencies = [
 name = "anywhere-crypto"
 version = "3.0.0"
 dependencies = [
+ "boring",
  "boring-sys",
 ]
 
@@ -119,6 +132,7 @@ dependencies = [
  "anywhere-core",
  "anywhere-ip",
  "anywhere-quic",
+ "anywhere-runtime",
  "bytes",
  "tokio",
 ]
@@ -134,6 +148,7 @@ dependencies = [
 name = "anywhere-ip"
 version = "3.0.0"
 dependencies = [
+ "anywhere-test-support",
  "rustix",
 ]
 
@@ -144,6 +159,7 @@ dependencies = [
  "anywhere-core",
  "anywhere-engine",
  "anywhere-ioctl",
+ "anywhere-runtime",
  "rustix",
  "serde_json",
  "tokio",
@@ -156,6 +172,37 @@ dependencies = [
  "anywhere-crypto",
  "boring",
  "bytes",
+]
+
+[[package]]
+name = "anywhere-runtime"
+version = "3.0.0"
+dependencies = [
+ "rustix",
+ "tokio",
+]
+
+[[package]]
+name = "anywhere-test-support"
+version = "3.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "anywhere-tls"
+version = "3.0.0"
+dependencies = [
+ "anywhere-base",
+ "anywhere-crypto",
+ "anywhere-test-support",
+ "boring",
+ "brotli-decompressor",
+ "bytes",
+ "miniz_oxide",
+ "serde",
+ "tokio",
 ]
 
 [[package]]

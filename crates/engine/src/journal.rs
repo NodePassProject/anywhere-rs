@@ -7,8 +7,8 @@ use anywhere_core::networking::routing::RouteTarget;
 use anywhere_core::networking::transport::{
     ConnectionAttempt, TrafficLedger, TrafficMeter, UdpDiagnostics,
 };
-use anywhere_core::utilities::timing::{DeadlineRegistration, DeadlineSource, TickScheduler};
 use anywhere_ip::TcpStream;
+use anywhere_runtime::timing::{DeadlineRegistration, DeadlineSource, TickScheduler};
 use tokio::sync::Notify;
 use tokio::time::sleep;
 
@@ -17,7 +17,7 @@ use crate::{Flow, Protocol};
 const PRESSURE_IDLE: Duration = Duration::from_secs(10);
 const STREAM_REPLIES: u64 = 4;
 
-pub(crate) use anywhere_core::utilities::monotonic_clock::now;
+pub(crate) use anywhere_runtime::monotonic_clock::now;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FlowState {

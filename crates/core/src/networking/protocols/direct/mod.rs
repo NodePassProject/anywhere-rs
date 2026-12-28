@@ -21,13 +21,13 @@ pub struct DirectProxyConnection<T> {
     transport: T,
 }
 
-impl<T: ByteTransport> DirectProxyConnection<T> {
+impl<T: ByteTransport<Error = crate::Error>> DirectProxyConnection<T> {
     pub fn new(transport: T) -> Self {
         Self { transport }
     }
 }
 
-impl<T: ByteTransport> ProxyConnection for DirectProxyConnection<T> {
+impl<T: ByteTransport<Error = crate::Error>> ProxyConnection for DirectProxyConnection<T> {
     fn is_connected(&self) -> bool {
         self.transport.is_ready()
     }

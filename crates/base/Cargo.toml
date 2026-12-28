@@ -1,0 +1,14 @@
+[package]
+name = "anywhere-base"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The transport interface and encodings that the crates of Anywhere share"
+
+[dependencies]
+bytes = "1"
+
+[lints]
+workspace = true

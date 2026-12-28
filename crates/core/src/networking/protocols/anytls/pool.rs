@@ -2,9 +2,10 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use anywhere_runtime::monotonic_clock::Instant;
+use anywhere_runtime::timing::{TimerPrecision, sleep_until, timeout};
 use tokio::sync::Notify;
 use tokio::task::AbortHandle;
-use tokio::time::{Instant, sleep_until, timeout};
 
 use super::protocol::Request;
 use super::session::Session;
@@ -150,7 +151,7 @@ impl Pool {
             .ok_or_else(|| error(ProxyError::NotReady))?;
         let client = TlsClient::new(tls.clone(), dialer.clone());
         let opened = async {
-            let session = timeout(dialer.connect_timeout(), async {
+            let session = timeout(dialer.connect_timeout(), TimerPrecision::Relaxed, async {
                 let transport = if let Some(tunnel) = tunnel {
                     AnyByteTransport::new(
                         client
@@ -244,7 +245,7 @@ impl Pool {
                 }
                 let Some(deadline) = deadline else { break };
                 tokio::select! {
-                    () = sleep_until(deadline) => {},
+                    () = sleep_until(deadline, TimerPrecision::Relaxed) => {},
                     () = changed.notified() => {},
                 }
             }

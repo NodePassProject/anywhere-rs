@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
-use tokio::time::Instant;
+use anywhere_runtime::monotonic_clock::Instant;
 
 use crate::models::ProxyConfiguration;
 

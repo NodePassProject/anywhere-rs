@@ -8,6 +8,10 @@ use anywhere_quic::{
     CloseReason, Connection, ConnectionState, Event, Instant, Path, StreamId, TlsAlert, TlsError,
     TransportErrorCode,
 };
+use anywhere_runtime::monotonic_clock;
+use anywhere_runtime::timing::{
+    DeadlineRegistration, DeadlineSource, DeadlineTimer, TickScheduler,
+};
 use bytes::Bytes;
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tokio::time;
@@ -17,16 +21,14 @@ use super::stream::StreamState;
 use super::tls::HandshakeInfo;
 use super::{connection_error, handshake_error, quic_error};
 use crate::networking::transport::{DatagramTransport, Dialer};
-use crate::utilities::timing::{
-    DeadlineRegistration, DeadlineSource, DeadlineTimer, TickScheduler,
-};
-use crate::utilities::{log_buffer, monotonic_clock};
+use crate::utilities::log_buffer;
 use crate::{AnywhereError, Error, LogScope, QuicError, Result};
 
 const MAX_UNACCEPTED: usize = 1024;
 const MAX_RECEIVED_DATAGRAMS: usize = 256;
 const BATCH_SIZE: usize = 32;
 const COARSE_TIMEOUT_HORIZON: u64 = 5_000_000_000;
+const H3_NO_ERROR: u64 = 0x100;
 
 pub(super) struct Session {
     pub engine: Connection,
@@ -543,17 +545,25 @@ fn closed(reason: CloseReason, established: bool) -> Error {
         CloseReason::HandshakeTimeout | CloseReason::IdleTimeout => quic_error(QuicError::TimedOut),
         CloseReason::Tls(error) => tls_failure(&error),
         _ if !established => handshake_error(reason),
-        CloseReason::PeerApplicationError { code: 0, .. }
+        CloseReason::PeerApplicationError {
+            code: 0 | H3_NO_ERROR,
+            ..
+        }
         | CloseReason::PeerTransportError {
             code: TransportErrorCode::NO_ERROR,
             ..
         } => quic_error(QuicError::Closed { graceful: true }),
-        _ => connection_error(reason),
+        _ => quic_error(QuicError::Closed { graceful: false }),
     }
 }
 
 fn tls_failure(error: &TlsError) -> Error {
     let detail =
         std::error::Error::source(error).map_or_else(|| error.to_string(), ToString::to_string);
-    AnywhereError::Tls(crate::TlsError::HandshakeFailed { detail }).into()
+    let failure = if error.alert() == TlsAlert::BAD_CERTIFICATE {
+        crate::TlsError::CertificateValidationFailed { detail }
+    } else {
+        crate::TlsError::HandshakeFailed { detail }
+    };
+    AnywhereError::Tls(failure).into()
 }

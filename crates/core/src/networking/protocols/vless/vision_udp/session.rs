@@ -3,6 +3,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
+use anywhere_runtime::monotonic_clock::Instant;
+use anywhere_runtime::timing::{TimerPrecision, sleep_until};
 use bytes::{Bytes, BytesMut};
 use tokio::sync::{
     Mutex as AsyncMutex, OnceCell, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch,
@@ -204,11 +206,11 @@ impl Carrier {
             && let Ok(handle) = tokio::runtime::Handle::try_current()
         {
             let weak = Arc::downgrade(self);
-            let deadline = tokio::time::Instant::now() + IDLE_TIMEOUT;
+            let deadline = Instant::now() + IDLE_TIMEOUT;
             state.idle = Some(
                 handle
                     .spawn(async move {
-                        tokio::time::sleep_until(deadline).await;
+                        sleep_until(deadline, TimerPrecision::Relaxed).await;
                         if let Some(carrier) = weak.upgrade() {
                             carrier.shutdown(Ok(()), Some(last_id));
                         }

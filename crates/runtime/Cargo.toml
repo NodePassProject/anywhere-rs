@@ -1,0 +1,17 @@
+[package]
+name = "anywhere-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The monotonic clock and deadline timers that the crates of Anywhere share"
+
+[dependencies]
+tokio = { version = "1", features = ["macros", "net", "sync", "time"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+rustix = { version = "1", features = ["event", "thread", "time"] }
+
+[lints]
+workspace = true

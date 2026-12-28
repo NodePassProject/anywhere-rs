@@ -10,6 +10,7 @@ license = "GPL-3.0-only"
 repository = "https://github.com/NodePassProject/anywhere-rs"
 
 [workspace.dependencies]
+anywhere-base = { path = "crates/base" }
 anywhere-core = { path = "crates/core" }
 anywhere-crypto = { path = "crates/crypto" }
 anywhere-data = { path = "crates/data" }
@@ -18,6 +19,9 @@ anywhere-ioctl = { path = "crates/ioctl" }
 anywhere-ip = { path = "crates/ip" }
 anywhere-platform = { path = "crates/platform" }
 anywhere-quic = { path = "crates/quic" }
+anywhere-runtime = { path = "crates/runtime" }
+anywhere-tls = { path = "crates/tls" }
+anywhere-test-support = { path = "crates/test-support" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

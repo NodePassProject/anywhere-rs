@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use anywhere_runtime::monotonic_clock;
+use anywhere_runtime::timing::{self as timing, TimerPrecision};
 use bytes::{BufMut, Bytes, BytesMut};
 use rustix::fd::AsFd;
 use rustix::io::Errno;
@@ -39,17 +41,17 @@ const PRODUCTIVE_STREAK: u8 = 2;
 
 #[derive(Debug, Default)]
 struct ReceiveCoalescing {
-    last_bulk: Option<Instant>,
-    suppressed_until: Option<Instant>,
+    last_bulk: Option<monotonic_clock::Instant>,
+    suppressed_until: Option<monotonic_clock::Instant>,
     interval: Duration,
     limit: Duration,
-    limit_measured: Option<Instant>,
+    limit_measured: Option<monotonic_clock::Instant>,
     penalty: Duration,
     hits: u8,
 }
 
 impl ReceiveCoalescing {
-    fn bursting(&self, now: Instant) -> bool {
+    fn bursting(&self, now: monotonic_clock::Instant) -> bool {
         self.last_bulk
             .is_some_and(|last| now.duration_since(last) < BURST_GAP)
             && self.suppressed_until.is_none_or(|until| now >= until)
@@ -57,7 +59,7 @@ impl ReceiveCoalescing {
 
     fn deferral(
         &mut self,
-        now: Instant,
+        now: monotonic_clock::Instant,
         round_trip: impl FnOnce() -> Duration,
     ) -> Option<Duration> {
         if self
@@ -80,7 +82,7 @@ impl ReceiveCoalescing {
     }
 
     fn read(&mut self, count: usize, deferred: bool) {
-        self.last_bulk = (count >= BULK_READ).then(Instant::now);
+        self.last_bulk = (count >= BULK_READ).then(monotonic_clock::Instant::now);
         if !deferred {
             return;
         }
@@ -97,7 +99,7 @@ impl ReceiveCoalescing {
         }
     }
 
-    fn miss(&mut self, now: Instant) {
+    fn miss(&mut self, now: monotonic_clock::Instant) {
         if self.hits < PRODUCTIVE_STREAK {
             self.penalty = (self.penalty * 2).clamp(MIN_PENALTY, MAX_PENALTY);
             self.suppressed_until = Some(now + self.penalty);
@@ -338,7 +340,7 @@ impl TcpTransport {
         }
         let stream = self.active()?;
         let mut deferred = false;
-        let now = Instant::now();
+        let now = monotonic_clock::Instant::now();
         let available = rustix::io::ioctl_fionread(&*stream).map_or(0, |count| count as usize);
         let mut measured = (available > 0).then_some(available);
         if !(available >= DENSE_READ || (available > 0 && !reader.bursting(now)))
@@ -371,7 +373,7 @@ impl TcpTransport {
                 Err(e) => return Err(self.fail(TransportOperation::Receive, &e)),
             }
             if deferred {
-                reader.miss(Instant::now());
+                reader.miss(monotonic_clock::Instant::now());
                 deferred = false;
             }
             tokio::select! {
@@ -463,7 +465,7 @@ fn read_chunk(
 #[derive(Debug)]
 struct Attempt {
     stream: TcpStream,
-    started: Instant,
+    started: monotonic_clock::Instant,
 }
 
 #[derive(Debug)]
@@ -511,13 +513,13 @@ impl<'a> Race<'a> {
                     }
                     self.attempts.is_empty()
                 }
-                () = sleep_until(deadline) => {
-                    let now = Instant::now();
+                () = timing::sleep_until(deadline, TimerPrecision::Relaxed) => {
+                    let now = monotonic_clock::Instant::now();
                     self.attempts.retain(|attempt| attempt.started + timeout > now);
                     self.failure = Errno::TIMEDOUT.into();
                     self.attempts.is_empty()
                 }
-                () = sleep_until(stagger.unwrap_or(deadline)), if stagger.is_some() => {
+                () = sleep_until(stagger.unwrap_or_else(Instant::now)), if stagger.is_some() => {
                     self.stagger = None;
                     true
                 }
@@ -530,7 +532,7 @@ impl<'a> Race<'a> {
 
     fn start(&mut self) -> Option<(TcpStream, Duration)> {
         while let Some(address) = self.candidates.next() {
-            let started = Instant::now();
+            let started = monotonic_clock::Instant::now();
             match open(self.dialer, address) {
                 Ok((stream, true)) => return Some((stream, started.elapsed())),
                 Ok((stream, false)) => {
@@ -538,7 +540,7 @@ impl<'a> Race<'a> {
                     self.stagger = self
                         .candidates
                         .has_next()
-                        .then_some(started + ATTEMPT_STAGGER);
+                        .then(|| Instant::now() + ATTEMPT_STAGGER);
                     return None;
                 }
                 Err(error) => {
@@ -588,6 +590,8 @@ fn connect_in_progress(error: &io::Error) -> bool {
 }
 
 impl ByteTransport for TcpTransport {
+    type Error = crate::Error;
+
     fn is_ready(&self) -> bool {
         let state = self.lock();
         state.stream.is_some() && state.failure.is_none()

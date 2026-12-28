@@ -1,9 +1,9 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use anywhere_runtime::monotonic_clock::Instant;
 use bytes::Bytes;
 use http::{HeaderValue, Request};
-use tokio::time::Instant;
 
 use super::obfuscation::Obfuscated;
 use super::protocol;
@@ -233,6 +233,8 @@ struct TcpStream {
 }
 
 impl ByteTransport for TcpStream {
+    type Error = crate::Error;
+
     fn is_ready(&self) -> bool {
         self.stream.is_ready()
     }

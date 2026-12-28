@@ -21,7 +21,7 @@ pub struct TrojanUdpConnection<T> {
     receive_buffer: Mutex<BytesMut>,
 }
 
-impl<T: ByteTransport> TrojanUdpConnection<T> {
+impl<T: ByteTransport<Error = crate::Error>> TrojanUdpConnection<T> {
     pub fn new(
         transport: T,
         password: &str,
@@ -77,7 +77,7 @@ impl<T: ByteTransport> TrojanUdpConnection<T> {
     }
 }
 
-impl<T: ByteTransport> ProxyConnection for TrojanUdpConnection<T> {
+impl<T: ByteTransport<Error = crate::Error>> ProxyConnection for TrojanUdpConnection<T> {
     fn is_connected(&self) -> bool {
         self.transport.is_ready()
     }

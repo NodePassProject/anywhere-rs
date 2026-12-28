@@ -202,6 +202,8 @@ impl Drop for QuicStream {
 }
 
 impl ByteTransport for QuicStream {
+    type Error = crate::Error;
+
     fn is_ready(&self) -> bool {
         self.is_ready()
     }

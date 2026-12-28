@@ -231,6 +231,8 @@ impl MorphStream {
 }
 
 impl ByteTransport for MorphStream {
+    type Error = crate::Error;
+
     fn is_ready(&self) -> bool {
         self.inner.is_ready()
     }
