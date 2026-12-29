@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio::sync::OnceCell;
 
+use super::ember::Ember;
 use super::protocol::{CLOSE_OK, Request};
 use super::session::{Reservation, Session};
 use super::{NowhereNetwork, closed, invalid, stream};
@@ -14,7 +15,7 @@ use crate::networking::protocols::core::{
 use crate::networking::transport::Dialer;
 use crate::{Result, Traced, Wire};
 
-const MAX_SESSIONS: usize = 128;
+pub(super) const MAX_ROUTES: usize = 128;
 
 struct Route {
     config: ProxyConfiguration,
@@ -38,7 +39,10 @@ impl Route {
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct Pool(Arc<Mutex<Vec<Arc<Route>>>>);
+pub(crate) struct Pool {
+    sessions: Arc<Mutex<Vec<Arc<Route>>>>,
+    ember: Ember,
+}
 
 impl fmt::Debug for Pool {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -51,10 +55,15 @@ impl fmt::Debug for Pool {
 
 impl Pool {
     fn routes(&self) -> MutexGuard<'_, Vec<Arc<Route>>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn disable_ember(&mut self) {
+        self.ember.disable();
     }
 
     pub fn clear(&self) {
+        self.ember.clear();
         let entries = std::mem::take(&mut *self.routes());
         for route in entries {
             route.retired.store(true, Ordering::Release);
@@ -91,7 +100,7 @@ impl Pool {
         {
             return entry.clone();
         }
-        if routes.len() >= MAX_SESSIONS {
+        if routes.len() >= MAX_ROUTES {
             routes.remove(0);
         }
         let entry = Arc::new(Route {
@@ -121,7 +130,10 @@ impl Pool {
         let server = format!("{}:{}", config.server_address, config.server_port);
         handshake_timeout(dialer, Wire::Nowhere, async {
             if settings.network == NowhereNetwork::Tcp {
-                return stream::connect(dialer, config, settings, tunnel, request)
+                let route = (prefix.is_empty() && tunnel.is_none())
+                    .then(|| self.ember.route(config, dialer))
+                    .flatten();
+                return stream::connect(dialer, config, settings, tunnel, request, route)
                     .await
                     .traced(Wire::Nowhere, "carrier open", Some(server));
             }

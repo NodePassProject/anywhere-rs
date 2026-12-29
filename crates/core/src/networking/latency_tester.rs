@@ -29,7 +29,7 @@ pub struct LatencyTester {
 impl LatencyTester {
     pub fn new(dialer: Dialer) -> Self {
         Self {
-            client: ProxyClient::new(dialer),
+            client: ProxyClient::new(dialer).for_probe(),
         }
     }
 

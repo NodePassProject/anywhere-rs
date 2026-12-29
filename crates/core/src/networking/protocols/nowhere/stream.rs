@@ -1,6 +1,7 @@
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use tokio::sync::Mutex;
 
+use super::ember::Route;
 use super::morph::MorphStream;
 use super::protocol::{self, EXPORTER, Request, Target};
 use super::session::Reservation;
@@ -9,7 +10,7 @@ use crate::models::ProxyConfiguration;
 use crate::networking::protocols::core::{AnyProxyConnection, ProxyConnection, TunneledTransport};
 use crate::networking::protocols::tls::TlsClient;
 use crate::networking::transport::{AnyByteTransport, ByteTransport, Dialer, TcpTransport};
-use crate::{LogScope, ProxyError, Result};
+use crate::{AnywhereError, LogScope, ProxyError, Result};
 
 pub(super) async fn connect(
     dialer: &Dialer,
@@ -17,7 +18,48 @@ pub(super) async fn connect(
     settings: &NowhereConfiguration,
     tunnel: Option<AnyProxyConnection>,
     request: Request,
+    route: Option<Route>,
 ) -> Result<AnyProxyConnection> {
+    let mut demand = route.as_ref();
+    if let Some(pool) = demand
+        && let Some(mut claim) = pool.claim(dialer).await
+    {
+        claim.send(request.frame(&[])).await?;
+        pool.refill(dialer);
+        demand = None;
+        let response = claim.receive_result().await?;
+        match protocol::ready(response) {
+            Ok(pending) => return open(claim.take(), pending, request, None).await,
+            Err(failure) => {
+                if !matches!(
+                    failure.root(),
+                    AnywhereError::Proxy(
+                        _,
+                        ProxyError::FlowRejected {
+                            code: protocol::INVALID_REQUEST
+                        }
+                    )
+                ) {
+                    return Err(failure);
+                }
+            }
+        }
+    }
+    let (transport, auth) = prepare(dialer, config, settings, tunnel).await?;
+    transport.send(request.frame(&auth)).await?;
+    if let Some(pool) = demand {
+        pool.refill(dialer);
+    }
+    let pending = protocol::ready(receive_result(&transport).await?)?;
+    open(transport, pending, request, None).await
+}
+
+pub(super) async fn prepare(
+    dialer: &Dialer,
+    config: &ProxyConfiguration,
+    settings: &NowhereConfiguration,
+    tunnel: Option<AnyProxyConnection>,
+) -> Result<(AnyByteTransport, Bytes)> {
     let endpoint = (tunnel.is_none() && !settings.morph)
         .then(|| format!("{}:{}", config.connect_address(), config.server_port));
     let mut base = match tunnel {
@@ -54,13 +96,15 @@ pub(super) async fn connect(
         false,
         &tls.export_keying_material(EXPORTER, &[], 32),
     )?;
-    tls.send(request.frame(&auth)).await?;
-    let pending = protocol::ready(tls.receive().await?.ok_or_else(|| {
+    Ok((AnyByteTransport::new(tls), auth))
+}
+
+pub(super) async fn receive_result(tls: &AnyByteTransport) -> Result<Bytes> {
+    tls.receive().await?.ok_or_else(|| {
         error(ProxyError::ConnectionClosed {
             detail: Some("TLS carrier closed before complete READY".into()),
         })
-    })?)?;
-    open(AnyByteTransport::new(tls), pending, request, None).await
+    })
 }
 
 pub(super) async fn open(
