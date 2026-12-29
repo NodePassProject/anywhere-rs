@@ -62,10 +62,6 @@ impl Pool {
         self.ember.disable();
     }
 
-    pub(crate) fn clear_standbys(&self) {
-        self.ember.clear();
-    }
-
     pub fn clear(&self) {
         self.ember.clear();
         let entries = std::mem::take(&mut *self.routes());

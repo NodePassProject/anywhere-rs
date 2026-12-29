@@ -44,10 +44,6 @@ impl ProxyClient {
         self
     }
 
-    pub fn clear_nowhere_standbys(&self) {
-        self.nowhere.clear_standbys();
-    }
-
     pub fn close_sessions(&self) {
         self.anytls.clear();
         self.rfc.clear();

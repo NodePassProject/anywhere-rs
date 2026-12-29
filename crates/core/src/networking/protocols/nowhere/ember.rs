@@ -10,6 +10,7 @@ use tokio::sync::{Semaphore, SemaphorePermit, oneshot, watch};
 use super::{closed, protocol, stream};
 use crate::models::ProxyConfiguration;
 use crate::networking::transport::{AnyByteTransport, ByteTransport, Dialer};
+use crate::{AnywhereError, TransportError};
 
 const LIMIT: usize = 8;
 const SETUP_TIMEOUT: Duration = Duration::from_secs(20);
@@ -175,7 +176,6 @@ pub(super) struct Route(Arc<Node>);
 
 impl Route {
     pub(super) async fn claim(&self, dialer: &Dialer) -> Option<Claim> {
-        let deadline = Instant::now() + dialer.connect_timeout();
         loop {
             let (receiver, publication) = {
                 let mut inventory = self.0.lock();
@@ -200,9 +200,7 @@ impl Route {
                     node: self.0.clone(),
                     transport: carrier.0.take(),
                     reply,
-                    publication: Some(publication),
-                    deadline,
-                    failed: false,
+                    publication,
                 };
                 if !self.0.current(dialer) {
                     return None;
@@ -354,10 +352,8 @@ impl Reservation {
 }
 
 pub(super) struct Claim {
-    deadline: Instant,
-    failed: bool,
     node: Arc<Node>,
-    publication: Option<u64>,
+    publication: u64,
     transport: Option<AnyByteTransport>,
     reply: oneshot::Receiver<Response>,
 }
@@ -367,20 +363,31 @@ impl Claim {
         self.transport.as_ref().expect("active Ember claim")
     }
 
-    pub(super) async fn send(&mut self, frame: Bytes) -> crate::Result<()> {
-        let result = self.transport().send(frame).await;
-        self.failed = result.is_err();
-        result
+    pub(super) async fn send(&self, frame: Bytes) -> crate::Result<()> {
+        self.transport()
+            .send(frame)
+            .await
+            .inspect_err(|error| self.invalidate(error))
     }
 
     pub(super) async fn receive_result(&mut self) -> crate::Result<Bytes> {
-        let result = (&mut self.reply).await.unwrap_or_else(|_| Err(closed()));
-        if result.is_ok() {
-            self.publication = None;
-        } else {
-            self.failed = true;
+        (&mut self.reply)
+            .await
+            .unwrap_or_else(|_| Err(closed()))
+            .inspect_err(|error| self.invalidate(error))
+    }
+
+    fn invalidate(&self, error: &crate::Error) {
+        match error.root() {
+            AnywhereError::Transport(TransportError::TimedOut { .. }) => return,
+            AnywhereError::Transport(_) | AnywhereError::Tls(_) => {}
+            cause if cause.is_peer_close() => {}
+            _ => return,
         }
-        result
+        self.node
+            .lock()
+            .ready
+            .retain(|item| item.publication > self.publication);
     }
 
     pub(super) fn take(mut self) -> AnyByteTransport {
@@ -392,14 +399,6 @@ impl Drop for Claim {
     fn drop(&mut self) {
         if let Some(transport) = self.transport.take() {
             transport.cancel();
-        }
-        if let Some(cutoff) = self.publication
-            && (self.failed || Instant::now() >= self.deadline)
-        {
-            self.node
-                .lock()
-                .ready
-                .retain(|item| item.publication > cutoff);
         }
     }
 }
