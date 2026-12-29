@@ -48,13 +48,14 @@ fn decode(value: &str) -> LinkResult<String> {
 }
 
 fn base64_text(text: &str) -> LinkResult<String> {
+    let text = decode(text)?;
     if text.bytes().any(|byte| byte.is_ascii_whitespace())
         || (text.ends_with('=') && (!text.len().is_multiple_of(4) || text.ends_with("===")))
     {
         return Err("invalid base64 encoding");
     }
-    base64::decode_url(text)
-        .or_else(|| base64::decode(text))
+    base64::decode_url(&text)
+        .or_else(|| base64::decode(&text))
         .and_then(|bytes| String::from_utf8(bytes).ok())
         .ok_or("invalid base64 encoding")
 }
@@ -66,7 +67,8 @@ fn fragment(body: &str) -> LinkResult<(&str, Option<String>)> {
     }
 }
 
-fn endpoint(server: &str, default_port: Option<u16>) -> LinkResult<(&str, u16)> {
+fn endpoint(server: &str, default_port: Option<u16>) -> LinkResult<(String, u16)> {
+    let server = decode(server)?;
     let (host, raw_port) = if let Some(rest) = server.strip_prefix('[') {
         let (host, suffix) = rest.split_once(']').ok_or("missing IPv6 closing bracket")?;
         if !host.contains(':') {
@@ -81,7 +83,7 @@ fn endpoint(server: &str, default_port: Option<u16>) -> LinkResult<(&str, u16)> 
     } else {
         server
             .rsplit_once(':')
-            .map_or((server, None), |(host, port)| (host, Some(port)))
+            .map_or((server.as_str(), None), |(host, port)| (host, Some(port)))
     };
     if !valid_host(host) {
         return Err("invalid server host");
@@ -93,7 +95,7 @@ fn endpoint(server: &str, default_port: Option<u16>) -> LinkResult<(&str, u16)> 
     }
     .filter(|port| *port != 0)
     .ok_or("missing or invalid server port")?;
-    Ok((host, port))
+    Ok((host.into(), port))
 }
 
 struct Query<'a>(HashMap<&'a str, String>);
@@ -362,7 +364,12 @@ fn shadowsocks(body: &str, name: String) -> LinkResult<ProxyConfiguration> {
         let (method, password) = if let Some((method, password)) = user.split_once(':') {
             (method, decode(password)?)
         } else {
-            decoded = base64_text(user)?;
+            let user = decode(user)?;
+            decoded = if user.contains(':') {
+                user
+            } else {
+                base64_text(&user)?
+            };
             let (method, password) = decoded
                 .split_once(':')
                 .ok_or("invalid Shadowsocks credentials")?;
@@ -448,11 +455,11 @@ pub(super) fn configuration(
     let (host, port) = endpoint(server, default_port)?;
     let query = Query::parse(raw_query, protocol == Protocol::Nowhere)?;
     let secret = user.unwrap_or_default();
-    let tls = || GenericSecurityLayer::Tls(query.tls(host, false));
+    let tls = || GenericSecurityLayer::Tls(query.tls(&host, false));
     let outbound = match protocol {
         Protocol::Nowhere => Outbound::Nowhere(query.nowhere(secret)?),
-        Protocol::Vless => Outbound::Vless(query.vless(secret, host)?),
-        Protocol::Hysteria => Outbound::Hysteria(query.hysteria(secret, host)?),
+        Protocol::Vless => Outbound::Vless(query.vless(secret, &host)?),
+        Protocol::Hysteria => Outbound::Hysteria(query.hysteria(secret, &host)?),
         Protocol::Trojan => Outbound::Trojan(TrojanConfiguration {
             password: decode(secret)?,
             security_layer: tls(),
