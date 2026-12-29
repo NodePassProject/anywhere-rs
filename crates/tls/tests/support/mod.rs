@@ -120,8 +120,10 @@ pub fn trusting(testbed: &Service<Tls>, identity: Identity) -> Trust {
 pub fn configuration(testbed: &Service<Tls>, identity: Identity) -> TlsConfiguration {
     TlsConfiguration {
         alpn: Some(vec![testbed.protocol.clone()]),
-        fingerprint: TlsFingerprint::DEFAULT,
-        ..TlsConfiguration::new(&testbed.certificate(identity).server_name)
+        ..TlsConfiguration::new(
+            &testbed.certificate(identity).server_name,
+            TlsFingerprint::DEFAULT,
+        )
     }
 }
 

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::models::{TlsConfiguration, TlsVersion};
+use crate::models::{TlsConfiguration, TlsFingerprint, TlsVersion};
 
 pub const APPLICATION_PROTOCOL: &str = "nw3";
 
@@ -191,7 +191,7 @@ impl NowhereConfiguration {
             alpn: Some(vec![APPLICATION_PROTOCOL.into()]),
             min_version: Some(TlsVersion::Tls13),
             max_version: Some(TlsVersion::Tls13),
-            ..TlsConfiguration::new(host)
+            ..TlsConfiguration::new(host, TlsFingerprint::DEFAULT)
         }
     }
 }

@@ -1,6 +1,6 @@
 use super::{LinkResult, valid_host};
 use crate::models::{
-    GenericSecurityLayer, Outbound, ProxyConfiguration, TlsConfiguration, TlsFingerprint, XHttpMode,
+    GenericSecurityLayer, Outbound, ProxyConfiguration, TlsConfiguration, XHttpMode,
 };
 use crate::networking::protocols::anytls::AnyTlsConfiguration;
 use crate::networking::protocols::hysteria::{HysteriaCongestionControl, HysteriaObfuscation};
@@ -64,7 +64,7 @@ impl Query {
         if let Some(alpn) = tls.alpn.as_ref().filter(|list| !list.is_empty()) {
             self.push("alpn", &alpn.join(","));
         }
-        self.nondefault("fp", tls.fingerprint.raw(), TlsFingerprint::Plain.raw());
+        self.push("fp", tls.fingerprint.raw());
         if let Some(ech) = tls.ech_query_value() {
             self.push("ech", ech);
         } else if tls.ech_is_opportunistic() {
@@ -102,7 +102,7 @@ impl Query {
                 self.push("sni", &reality.server_name);
                 self.push("pbk", &base64::encode_url(&reality.public_key));
                 self.nondefault("sid", &hex::encode(&reality.short_id), "");
-                self.nondefault("fp", reality.fingerprint.raw(), TlsFingerprint::Plain.raw());
+                self.push("fp", reality.fingerprint.raw());
             }
             XraySecurityLayer::None => {}
         }

@@ -191,12 +191,8 @@ impl<'a> Node<'a> {
             .string("servername")
             .or_else(|| self.string("sni"))
             .unwrap_or(server);
-        let mut tls = TlsConfiguration::new(name);
-        tls.fingerprint = match self.string("client-fingerprint") {
-            Some(v) if v.eq_ignore_ascii_case("ios") => TlsFingerprint::Chrome120,
-            Some(v) if v.eq_ignore_ascii_case("random") => TlsFingerprint::DEFAULT,
-            value => TlsFingerprint::from_link_value(value),
-        };
+        let fingerprint = TlsFingerprint::from_link_value(self.string("client-fingerprint"));
+        let mut tls = TlsConfiguration::new(name, fingerprint);
         if let Some(list) = self.0.as_mapping_get("alpn").and_then(Yaml::as_sequence) {
             let alpn: Vec<_> = list
                 .iter()

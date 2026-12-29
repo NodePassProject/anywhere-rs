@@ -53,9 +53,6 @@ impl RealityClient {
         {
             return Err(invalid("invalid Reality server name"));
         }
-        if !configuration.fingerprint.is_offered() {
-            return Err(invalid("Reality requires a TLS 1.3 fingerprint"));
-        }
         let public_key: [u8; 32] = configuration
             .public_key
             .as_slice()
@@ -69,8 +66,7 @@ impl RealityClient {
             .get_mut(..configuration.short_id.len())
             .ok_or_else(|| invalid("Reality short ID exceeds 8 bytes"))?
             .copy_from_slice(&configuration.short_id);
-        let mut tls = TlsConfiguration::new(name);
-        tls.fingerprint = configuration.fingerprint;
+        let mut tls = TlsConfiguration::new(name, configuration.fingerprint);
         tls.min_version = Some(TlsVersion::Tls13);
         Ok(Self {
             tls,

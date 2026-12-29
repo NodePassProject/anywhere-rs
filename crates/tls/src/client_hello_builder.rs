@@ -231,14 +231,6 @@ fn grease_ech_ext(random: &[u8], kdf_id: u16, aead_id: u16, payload_len: usize) 
     extension(0xFE0D, &data)
 }
 
-fn npn_ext() -> Vec<u8> {
-    empty_extension(0x3374)
-}
-
-fn fake_channel_id_old_ext() -> Vec<u8> {
-    empty_extension(0x754F)
-}
-
 fn renegotiation_info_ext() -> Vec<u8> {
     extension(0xFF01, &[0x00])
 }
@@ -320,7 +312,6 @@ fn derive_p256_public_key(random: &[u8]) -> [u8; ec::P256_PUBLIC_KEY_LEN] {
     ec::p256_public_key_from_scalar(&scalar).unwrap_or([0u8; ec::P256_PUBLIC_KEY_LEN])
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn build_raw_client_hello(
     fingerprint: TlsFingerprint,
     random: &[u8; 32],
@@ -328,18 +319,14 @@ pub fn build_raw_client_hello(
     server_name: &str,
     public_key: &[u8],
     alpn: Option<&[String]>,
-    omit_pq_key_shares: bool,
-    mlkem_encapsulation_key: Option<&[u8]>,
+    mlkem_encapsulation_key: &[u8],
 ) -> Vec<u8> {
-    let resolved = resolve_fingerprint(fingerprint, random, false);
-
     let parts = build_fingerprinted_parts(
-        resolved,
+        fingerprint,
         random,
         server_name,
         public_key,
         alpn,
-        omit_pq_key_shares,
         mlkem_encapsulation_key,
     );
 
@@ -350,24 +337,6 @@ pub fn build_raw_client_hello(
         &parts.extensions,
         parts.needs_padding,
     )
-}
-
-pub(crate) fn resolve_fingerprint(
-    fingerprint: TlsFingerprint,
-    random: &[u8; 32],
-    require_hybrid: bool,
-) -> TlsFingerprint {
-    if fingerprint != TlsFingerprint::Random {
-        return fingerprint;
-    }
-    let options: Vec<_> = TlsFingerprint::ALL
-        .into_iter()
-        .filter(|candidate| {
-            candidate.is_concrete()
-                && (!require_hybrid || candidate.offers_post_quantum_key_share())
-        })
-        .collect();
-    options[usize::from(random[0]) % options.len()]
 }
 
 pub(crate) fn assemble_client_hello(
@@ -455,21 +424,14 @@ pub(crate) fn build_fingerprinted_parts(
     server_name: &str,
     public_key: &[u8],
     alpn: Option<&[String]>,
-    omit_pq_key_shares: bool,
-    mlkem_encapsulation_key: Option<&[u8]>,
+    mlkem_encapsulation_key: &[u8],
 ) -> FingerprintParts {
-    let resolved = if omit_pq_key_shares || mlkem_encapsulation_key.is_none() {
-        fingerprint.without_post_quantum()
-    } else {
-        fingerprint
-    };
-    match resolved {
+    match fingerprint {
         TlsFingerprint::Chrome155 => build_chrome_155(
             random,
             server_name,
             public_key,
             alpn,
-            omit_pq_key_shares,
             mlkem_encapsulation_key,
         ),
         TlsFingerprint::Chrome133 => build_chrome_133(
@@ -477,7 +439,6 @@ pub(crate) fn build_fingerprinted_parts(
             server_name,
             public_key,
             alpn,
-            omit_pq_key_shares,
             mlkem_encapsulation_key,
         ),
         TlsFingerprint::Firefox148 => build_firefox_148(
@@ -485,7 +446,6 @@ pub(crate) fn build_fingerprinted_parts(
             server_name,
             public_key,
             alpn,
-            omit_pq_key_shares,
             mlkem_encapsulation_key,
         ),
         TlsFingerprint::Safari26 => build_safari_26(
@@ -493,21 +453,9 @@ pub(crate) fn build_fingerprinted_parts(
             server_name,
             public_key,
             alpn,
-            omit_pq_key_shares,
             mlkem_encapsulation_key,
         ),
-        TlsFingerprint::Edge85 => build_edge_85(random, server_name, public_key, alpn),
-        TlsFingerprint::Android11 => build_android_11(server_name),
-        TlsFingerprint::Qq11 => build_qq_11(random, server_name, public_key, alpn),
-        TlsFingerprint::Browser360 => build_browser_360(server_name),
-        TlsFingerprint::Chrome120 => build_chrome_120(random, server_name, public_key, alpn),
-        TlsFingerprint::Chrome106 => build_chrome_106(random, server_name, public_key, alpn),
         TlsFingerprint::Plain => build_plain(server_name, public_key, alpn),
-        TlsFingerprint::Firefox120 => build_firefox_120(random, server_name, public_key, alpn),
-        TlsFingerprint::Safari16 => build_safari_16(random, server_name, public_key, alpn),
-        TlsFingerprint::Ios14 => build_ios_14(random, server_name, public_key, alpn),
-        TlsFingerprint::Edge106 => build_edge_106(random, server_name, public_key, alpn),
-        TlsFingerprint::Random => panic!("random fingerprint must be resolved before dispatch"),
     }
 }
 
@@ -547,8 +495,7 @@ fn build_chrome_155(
     server_name: &str,
     public_key: &[u8],
     alpn: Option<&[String]>,
-    omit_pq_key_shares: bool,
-    mlkem_encapsulation_key: Option<&[u8]>,
+    mlkem_encapsulation_key: &[u8],
 ) -> FingerprintParts {
     let grease = GreaseValues::derive(random);
 
@@ -574,24 +521,13 @@ fn build_chrome_155(
     let ech_payload_lens = [144, 176, 208, 240];
     let ech_payload_len = ech_payload_lens[usize::from(random[30]) % ech_payload_lens.len()];
 
-    let hybrid;
-    let groups: Vec<u16>;
-    let key_shares: Vec<(u16, &[u8])>;
-    match mlkem_encapsulation_key {
-        Some(encapsulation_key) if !omit_pq_key_shares => {
-            hybrid = mlkem768_hybrid_key_share(encapsulation_key, public_key);
-            groups = vec![grease.group, 0x11EC, 0x001D, 0x0017, 0x0018];
-            key_shares = vec![
-                (grease.group, GREASE_KEY_SHARE),
-                (0x11EC, &hybrid),
-                (0x001D, public_key),
-            ];
-        }
-        _ => {
-            groups = vec![grease.group, 0x001D, 0x0017, 0x0018];
-            key_shares = vec![(grease.group, GREASE_KEY_SHARE), (0x001D, public_key)];
-        }
-    }
+    let hybrid = mlkem768_hybrid_key_share(mlkem_encapsulation_key, public_key);
+    let groups = [grease.group, 0x11EC, 0x001D, 0x0017, 0x0018];
+    let key_shares: [(u16, &[u8]); 3] = [
+        (grease.group, GREASE_KEY_SHARE),
+        (0x11EC, &hybrid),
+        (0x001D, public_key),
+    ];
 
     let mut extensions = vec![
         grease_ext(grease.first_extension),
@@ -642,8 +578,7 @@ fn build_chrome_133(
     server_name: &str,
     public_key: &[u8],
     alpn: Option<&[String]>,
-    omit_pq_key_shares: bool,
-    mlkem_encapsulation_key: Option<&[u8]>,
+    mlkem_encapsulation_key: &[u8],
 ) -> FingerprintParts {
     let grease = GreaseValues::derive(random);
 
@@ -669,24 +604,13 @@ fn build_chrome_133(
     let ech_payload_lens = [144, 176, 208, 240];
     let ech_payload_len = ech_payload_lens[usize::from(random[30]) % ech_payload_lens.len()];
 
-    let hybrid;
-    let groups: Vec<u16>;
-    let key_shares: Vec<(u16, &[u8])>;
-    match mlkem_encapsulation_key {
-        Some(encapsulation_key) if !omit_pq_key_shares => {
-            hybrid = mlkem768_hybrid_key_share(encapsulation_key, public_key);
-            groups = vec![grease.group, 0x11EC, 0x001D, 0x0017, 0x0018];
-            key_shares = vec![
-                (grease.group, GREASE_KEY_SHARE),
-                (0x11EC, &hybrid),
-                (0x001D, public_key),
-            ];
-        }
-        _ => {
-            groups = vec![grease.group, 0x001D, 0x0017, 0x0018];
-            key_shares = vec![(grease.group, GREASE_KEY_SHARE), (0x001D, public_key)];
-        }
-    }
+    let hybrid = mlkem768_hybrid_key_share(mlkem_encapsulation_key, public_key);
+    let groups = [grease.group, 0x11EC, 0x001D, 0x0017, 0x0018];
+    let key_shares: [(u16, &[u8]); 3] = [
+        (grease.group, GREASE_KEY_SHARE),
+        (0x11EC, &hybrid),
+        (0x001D, public_key),
+    ];
 
     let mut extensions = vec![
         grease_ext(grease.first_extension),
@@ -725,8 +649,7 @@ fn build_firefox_148(
     server_name: &str,
     public_key: &[u8],
     alpn: Option<&[String]>,
-    omit_pq_key_shares: bool,
-    mlkem_encapsulation_key: Option<&[u8]>,
+    mlkem_encapsulation_key: &[u8],
 ) -> FingerprintParts {
     let suites = cipher_suites_data(&[
         0x1301, 0x1303, 0x1302, 0xC02B, 0xC02F, 0xCCA9, 0xCCA8, 0xC02C, 0xC030, 0xC00A, 0xC009,
@@ -741,24 +664,13 @@ fn build_firefox_148(
         0x0003
     };
 
-    let hybrid;
-    let groups: Vec<u16>;
-    let key_shares: Vec<(u16, &[u8])>;
-    match mlkem_encapsulation_key {
-        Some(encapsulation_key) if !omit_pq_key_shares => {
-            hybrid = mlkem768_hybrid_key_share(encapsulation_key, public_key);
-            groups = vec![0x11EC, 0x001D, 0x0017, 0x0018, 0x0019, 0x0100, 0x0101];
-            key_shares = vec![
-                (0x11EC, &hybrid),
-                (0x001D, public_key),
-                (0x0017, &p256_public_key),
-            ];
-        }
-        _ => {
-            groups = vec![0x001D, 0x0017, 0x0018, 0x0019, 0x0100, 0x0101];
-            key_shares = vec![(0x001D, public_key), (0x0017, &p256_public_key)];
-        }
-    }
+    let hybrid = mlkem768_hybrid_key_share(mlkem_encapsulation_key, public_key);
+    let groups = [0x11EC, 0x001D, 0x0017, 0x0018, 0x0019, 0x0100, 0x0101];
+    let key_shares: [(u16, &[u8]); 3] = [
+        (0x11EC, &hybrid),
+        (0x001D, public_key),
+        (0x0017, &p256_public_key),
+    ];
 
     let extensions = [
         build_sni_extension(server_name),
@@ -793,8 +705,7 @@ fn build_safari_26(
     server_name: &str,
     public_key: &[u8],
     alpn: Option<&[String]>,
-    omit_pq_key_shares: bool,
-    mlkem_encapsulation_key: Option<&[u8]>,
+    mlkem_encapsulation_key: &[u8],
 ) -> FingerprintParts {
     let grease = GreaseValues::derive(random);
 
@@ -822,24 +733,13 @@ fn build_safari_26(
         0x000A,
     ]);
 
-    let hybrid;
-    let groups: Vec<u16>;
-    let key_shares: Vec<(u16, &[u8])>;
-    match mlkem_encapsulation_key {
-        Some(encapsulation_key) if !omit_pq_key_shares => {
-            hybrid = mlkem768_hybrid_key_share(encapsulation_key, public_key);
-            groups = vec![grease.group, 0x11EC, 0x001D, 0x0017, 0x0018, 0x0019];
-            key_shares = vec![
-                (grease.group, GREASE_KEY_SHARE),
-                (0x11EC, &hybrid),
-                (0x001D, public_key),
-            ];
-        }
-        _ => {
-            groups = vec![grease.group, 0x001D, 0x0017, 0x0018, 0x0019];
-            key_shares = vec![(grease.group, GREASE_KEY_SHARE), (0x001D, public_key)];
-        }
-    }
+    let hybrid = mlkem768_hybrid_key_share(mlkem_encapsulation_key, public_key);
+    let groups = [grease.group, 0x11EC, 0x001D, 0x0017, 0x0018, 0x0019];
+    let key_shares: [(u16, &[u8]); 3] = [
+        (grease.group, GREASE_KEY_SHARE),
+        (0x11EC, &hybrid),
+        (0x001D, public_key),
+    ];
 
     let extensions = [
         grease_ext(grease.first_extension),
@@ -860,228 +760,6 @@ fn build_safari_26(
         compress_cert_ext(&[0x0001]),
         trailing_grease_ext(grease.last_extension),
     ];
-
-    FingerprintParts {
-        cipher_suites: suites,
-        extensions: extensions.concat(),
-        needs_padding: true,
-    }
-}
-
-fn build_edge_85(
-    random: &[u8; 32],
-    server_name: &str,
-    public_key: &[u8],
-    alpn: Option<&[String]>,
-) -> FingerprintParts {
-    let grease = GreaseValues::derive(random);
-
-    let suites = cipher_suites_data(&[
-        grease.cipher,
-        0x1301,
-        0x1302,
-        0x1303,
-        0xC02B,
-        0xC02F,
-        0xC02C,
-        0xC030,
-        0xCCA9,
-        0xCCA8,
-        0xC013,
-        0xC014,
-        0x009C,
-        0x009D,
-        0x002F,
-        0x0035,
-    ]);
-
-    let extensions = [
-        grease_ext(grease.first_extension),
-        build_sni_extension(server_name),
-        extended_master_secret_ext(),
-        renegotiation_info_ext(),
-        supported_groups_ext(&[grease.group, 0x001D, 0x0017, 0x0018]),
-        ec_point_formats_ext(),
-        session_ticket_ext(),
-        alpn_or_default_ext(alpn),
-        status_request_ext(),
-        signature_algorithms_ext(&[
-            0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601,
-        ]),
-        sct_ext(),
-        key_share_ext(&[(grease.group, GREASE_KEY_SHARE), (0x001D, public_key)]),
-        psk_key_exchange_modes_ext(),
-        supported_versions_ext(&[grease.version, 0x0304, 0x0303, 0x0302, 0x0301]),
-        compress_cert_ext(&[0x0002]),
-        trailing_grease_ext(grease.last_extension),
-    ];
-
-    FingerprintParts {
-        cipher_suites: suites,
-        extensions: extensions.concat(),
-        needs_padding: true,
-    }
-}
-
-fn build_android_11(server_name: &str) -> FingerprintParts {
-    let suites = cipher_suites_data(&[
-        0xC02B, 0xC02C, 0xCCA9, 0xC02F, 0xC030, 0xCCA8, 0xC013, 0xC014, 0x009C, 0x009D, 0x002F,
-        0x0035,
-    ]);
-
-    let extensions = [
-        build_sni_extension(server_name),
-        extended_master_secret_ext(),
-        renegotiation_info_ext(),
-        supported_groups_ext(&[0x001D, 0x0017, 0x0018]),
-        ec_point_formats_ext(),
-        status_request_ext(),
-        signature_algorithms_ext(&[
-            0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601, 0x0201,
-        ]),
-    ];
-
-    FingerprintParts {
-        cipher_suites: suites,
-        extensions: extensions.concat(),
-        needs_padding: false,
-    }
-}
-
-fn build_qq_11(
-    random: &[u8; 32],
-    server_name: &str,
-    public_key: &[u8],
-    alpn: Option<&[String]>,
-) -> FingerprintParts {
-    let grease = GreaseValues::derive(random);
-
-    let suites = cipher_suites_data(&[
-        grease.cipher,
-        0x1301,
-        0x1302,
-        0x1303,
-        0xC02B,
-        0xC02F,
-        0xC02C,
-        0xC030,
-        0xCCA9,
-        0xCCA8,
-        0xC013,
-        0xC014,
-        0x009C,
-        0x009D,
-        0x002F,
-        0x0035,
-    ]);
-
-    let extensions = [
-        grease_ext(grease.first_extension),
-        build_sni_extension(server_name),
-        extended_master_secret_ext(),
-        renegotiation_info_ext(),
-        supported_groups_ext(&[grease.group, 0x001D, 0x0017, 0x0018]),
-        ec_point_formats_ext(),
-        session_ticket_ext(),
-        alpn_or_default_ext(alpn),
-        status_request_ext(),
-        signature_algorithms_ext(&[
-            0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601,
-        ]),
-        sct_ext(),
-        key_share_ext(&[(grease.group, GREASE_KEY_SHARE), (0x001D, public_key)]),
-        psk_key_exchange_modes_ext(),
-        supported_versions_ext(&[grease.version, 0x0304, 0x0303, 0x0302, 0x0301]),
-        compress_cert_ext(&[0x0002]),
-        application_settings_ext(&["h2"]),
-        trailing_grease_ext(grease.last_extension),
-    ];
-
-    FingerprintParts {
-        cipher_suites: suites,
-        extensions: extensions.concat(),
-        needs_padding: true,
-    }
-}
-
-fn build_browser_360(server_name: &str) -> FingerprintParts {
-    let suites = cipher_suites_data(&[
-        0xC00A, 0xC014, 0x0039, 0x006B, 0x0035, 0x003D, 0xC007, 0xC009, 0xC023, 0xC011, 0xC013,
-        0xC027, 0x0033, 0x0067, 0x0032, 0x0005, 0x0004, 0x002F, 0x003C, 0x000A,
-    ]);
-
-    let extensions = [
-        build_sni_extension(server_name),
-        renegotiation_info_ext(),
-        supported_groups_ext(&[0x0017, 0x0018, 0x0019]),
-        ec_point_formats_ext(),
-        session_ticket_ext(),
-        npn_ext(),
-        alpn_ext(&["spdy/2", "spdy/3", "spdy/3.1", "http/1.1"]),
-        fake_channel_id_old_ext(),
-        status_request_ext(),
-        signature_algorithms_ext(&[
-            0x0401, 0x0501, 0x0201, 0x0403, 0x0503, 0x0203, 0x0402, 0x0202,
-        ]),
-    ];
-
-    FingerprintParts {
-        cipher_suites: suites,
-        extensions: extensions.concat(),
-        needs_padding: false,
-    }
-}
-
-fn build_chrome_106(
-    random: &[u8; 32],
-    server_name: &str,
-    public_key: &[u8],
-    alpn: Option<&[String]>,
-) -> FingerprintParts {
-    let grease = GreaseValues::derive(random);
-
-    let suites = cipher_suites_data(&[
-        grease.cipher,
-        0x1301,
-        0x1302,
-        0x1303,
-        0xC02B,
-        0xC02F,
-        0xC02C,
-        0xC030,
-        0xCCA9,
-        0xCCA8,
-        0xC013,
-        0xC014,
-        0x009C,
-        0x009D,
-        0x002F,
-        0x0035,
-    ]);
-
-    let mut extensions = vec![
-        grease_ext(grease.first_extension),
-        build_sni_extension(server_name),
-        extended_master_secret_ext(),
-        renegotiation_info_ext(),
-        supported_groups_ext(&[grease.group, 0x001D, 0x0017, 0x0018]),
-        ec_point_formats_ext(),
-        session_ticket_ext(),
-        alpn_or_default_ext(alpn),
-        status_request_ext(),
-        signature_algorithms_ext(&[
-            0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601,
-        ]),
-        sct_ext(),
-        key_share_ext(&[(grease.group, GREASE_KEY_SHARE), (0x001D, public_key)]),
-        psk_key_exchange_modes_ext(),
-        supported_versions_ext(&[grease.version, 0x0304, 0x0303]),
-        compress_cert_ext(&[0x0002]),
-        application_settings_ext(&["h2"]),
-        trailing_grease_ext(grease.last_extension),
-    ];
-
-    shuffle_chrome_extensions(&mut extensions, random);
 
     FingerprintParts {
         cipher_suites: suites,
@@ -1115,292 +793,6 @@ fn build_plain(server_name: &str, public_key: &[u8], alpn: Option<&[String]>) ->
         cipher_suites: suites,
         extensions: extensions.concat(),
         needs_padding: false,
-    }
-}
-
-fn build_chrome_120(
-    random: &[u8; 32],
-    server_name: &str,
-    public_key: &[u8],
-    alpn: Option<&[String]>,
-) -> FingerprintParts {
-    let grease = GreaseValues::derive(random);
-
-    let suites = cipher_suites_data(&[
-        grease.cipher,
-        0x1301,
-        0x1302,
-        0x1303,
-        0xC02B,
-        0xC02F,
-        0xC02C,
-        0xC030,
-        0xCCA9,
-        0xCCA8,
-        0xC013,
-        0xC014,
-        0x009C,
-        0x009D,
-        0x002F,
-        0x0035,
-    ]);
-
-    let ech_payload_lens = [144, 176, 208, 240];
-    let ech_payload_len = ech_payload_lens[usize::from(random[30]) % ech_payload_lens.len()];
-
-    let mut extensions = vec![
-        grease_ext(grease.first_extension),
-        build_sni_extension(server_name),
-        extended_master_secret_ext(),
-        renegotiation_info_ext(),
-        supported_groups_ext(&[grease.group, 0x001D, 0x0017, 0x0018]),
-        ec_point_formats_ext(),
-        session_ticket_ext(),
-        alpn_or_default_ext(alpn),
-        status_request_ext(),
-        signature_algorithms_ext(&[
-            0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601,
-        ]),
-        sct_ext(),
-        key_share_ext(&[(grease.group, GREASE_KEY_SHARE), (0x001D, public_key)]),
-        psk_key_exchange_modes_ext(),
-        supported_versions_ext(&[grease.version, 0x0304, 0x0303]),
-        compress_cert_ext(&[0x0002]),
-        application_settings_ext(&["h2"]),
-        grease_ech_ext(random, 0x0001, 0x0001, ech_payload_len),
-        trailing_grease_ext(grease.last_extension),
-    ];
-
-    shuffle_chrome_extensions(&mut extensions, random);
-
-    FingerprintParts {
-        cipher_suites: suites,
-        extensions: extensions.concat(),
-        needs_padding: true,
-    }
-}
-
-fn build_firefox_120(
-    random: &[u8; 32],
-    server_name: &str,
-    public_key: &[u8],
-    alpn: Option<&[String]>,
-) -> FingerprintParts {
-    let suites = cipher_suites_data(&[
-        0x1301, 0x1303, 0x1302, 0xC02B, 0xC02F, 0xCCA9, 0xCCA8, 0xC02C, 0xC030, 0xC00A, 0xC009,
-        0xC013, 0xC014, 0x009C, 0x009D, 0x002F, 0x0035,
-    ]);
-
-    let p256_public_key = derive_p256_public_key(random);
-    let ech_aead = if random[30].is_multiple_of(2) {
-        0x0001
-    } else {
-        0x0003
-    };
-
-    let extensions = [
-        build_sni_extension(server_name),
-        extended_master_secret_ext(),
-        renegotiation_info_ext(),
-        supported_groups_ext(&[0x001D, 0x0017, 0x0018, 0x0019, 0x0100, 0x0101]),
-        ec_point_formats_ext(),
-        session_ticket_ext(),
-        alpn_or_default_ext(alpn),
-        status_request_ext(),
-        delegated_credentials_ext(&[0x0403, 0x0503, 0x0603, 0x0203]),
-        key_share_ext(&[(0x001D, public_key), (0x0017, &p256_public_key)]),
-        supported_versions_ext(&[0x0304, 0x0303]),
-        signature_algorithms_ext(&[
-            0x0403, 0x0503, 0x0603, 0x0804, 0x0805, 0x0806, 0x0401, 0x0501, 0x0601, 0x0203, 0x0201,
-        ]),
-        psk_key_exchange_modes_ext(),
-        record_size_limit_ext(0x4001),
-        grease_ech_ext(random, 0x0001, ech_aead, 239),
-    ];
-
-    FingerprintParts {
-        cipher_suites: suites,
-        extensions: extensions.concat(),
-        needs_padding: false,
-    }
-}
-
-fn build_safari_16(
-    random: &[u8; 32],
-    server_name: &str,
-    public_key: &[u8],
-    alpn: Option<&[String]>,
-) -> FingerprintParts {
-    let grease = GreaseValues::derive(random);
-
-    let suites = cipher_suites_data(&[
-        grease.cipher,
-        0x1301,
-        0x1302,
-        0x1303,
-        0xC02C,
-        0xC02B,
-        0xCCA9,
-        0xC030,
-        0xC02F,
-        0xCCA8,
-        0xC00A,
-        0xC009,
-        0xC014,
-        0xC013,
-        0x009D,
-        0x009C,
-        0x0035,
-        0x002F,
-        0xC008,
-        0xC012,
-        0x000A,
-    ]);
-
-    let extensions = [
-        grease_ext(grease.first_extension),
-        build_sni_extension(server_name),
-        extended_master_secret_ext(),
-        renegotiation_info_ext(),
-        supported_groups_ext(&[grease.group, 0x001D, 0x0017, 0x0018, 0x0019]),
-        ec_point_formats_ext(),
-        alpn_or_default_ext(alpn),
-        status_request_ext(),
-        signature_algorithms_ext(&[
-            0x0403, 0x0804, 0x0401, 0x0503, 0x0203, 0x0805, 0x0805, 0x0501, 0x0806, 0x0601, 0x0201,
-        ]),
-        sct_ext(),
-        key_share_ext(&[(grease.group, GREASE_KEY_SHARE), (0x001D, public_key)]),
-        psk_key_exchange_modes_ext(),
-        supported_versions_ext(&[grease.version, 0x0304, 0x0303, 0x0302, 0x0301]),
-        compress_cert_ext(&[0x0001]),
-        trailing_grease_ext(grease.last_extension),
-    ];
-
-    FingerprintParts {
-        cipher_suites: suites,
-        extensions: extensions.concat(),
-        needs_padding: true,
-    }
-}
-
-fn build_ios_14(
-    random: &[u8; 32],
-    server_name: &str,
-    public_key: &[u8],
-    alpn: Option<&[String]>,
-) -> FingerprintParts {
-    let grease = GreaseValues::derive(random);
-
-    let suites = cipher_suites_data(&[
-        grease.cipher,
-        0x1301,
-        0x1302,
-        0x1303,
-        0xC02C,
-        0xC02B,
-        0xCCA9,
-        0xC030,
-        0xC02F,
-        0xCCA8,
-        0xC024,
-        0xC023,
-        0xC00A,
-        0xC009,
-        0xC028,
-        0xC027,
-        0xC014,
-        0xC013,
-        0x009D,
-        0x009C,
-        0x003D,
-        0x003C,
-        0x0035,
-        0x002F,
-        0xC008,
-        0xC012,
-        0x000A,
-    ]);
-
-    let extensions = [
-        grease_ext(grease.first_extension),
-        build_sni_extension(server_name),
-        extended_master_secret_ext(),
-        renegotiation_info_ext(),
-        supported_groups_ext(&[grease.group, 0x001D, 0x0017, 0x0018, 0x0019]),
-        ec_point_formats_ext(),
-        alpn_or_default_ext(alpn),
-        status_request_ext(),
-        signature_algorithms_ext(&[
-            0x0403, 0x0804, 0x0401, 0x0503, 0x0203, 0x0805, 0x0805, 0x0501, 0x0806, 0x0601, 0x0201,
-        ]),
-        sct_ext(),
-        key_share_ext(&[(grease.group, GREASE_KEY_SHARE), (0x001D, public_key)]),
-        psk_key_exchange_modes_ext(),
-        supported_versions_ext(&[grease.version, 0x0304, 0x0303, 0x0302, 0x0301]),
-        trailing_grease_ext(grease.last_extension),
-    ];
-
-    FingerprintParts {
-        cipher_suites: suites,
-        extensions: extensions.concat(),
-        needs_padding: true,
-    }
-}
-
-fn build_edge_106(
-    random: &[u8; 32],
-    server_name: &str,
-    public_key: &[u8],
-    alpn: Option<&[String]>,
-) -> FingerprintParts {
-    let grease = GreaseValues::derive(random);
-
-    let suites = cipher_suites_data(&[
-        grease.cipher,
-        0x1301,
-        0x1302,
-        0x1303,
-        0xC02B,
-        0xC02F,
-        0xC02C,
-        0xC030,
-        0xCCA9,
-        0xCCA8,
-        0xC013,
-        0xC014,
-        0x009C,
-        0x009D,
-        0x002F,
-        0x0035,
-    ]);
-
-    let extensions = [
-        grease_ext(grease.first_extension),
-        build_sni_extension(server_name),
-        extended_master_secret_ext(),
-        renegotiation_info_ext(),
-        supported_groups_ext(&[grease.group, 0x001D, 0x0017, 0x0018]),
-        ec_point_formats_ext(),
-        session_ticket_ext(),
-        alpn_or_default_ext(alpn),
-        status_request_ext(),
-        signature_algorithms_ext(&[
-            0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601,
-        ]),
-        sct_ext(),
-        key_share_ext(&[(grease.group, GREASE_KEY_SHARE), (0x001D, public_key)]),
-        psk_key_exchange_modes_ext(),
-        supported_versions_ext(&[grease.version, 0x0304, 0x0303]),
-        compress_cert_ext(&[0x0002]),
-        application_settings_ext(&["h2"]),
-        trailing_grease_ext(grease.last_extension),
-    ];
-
-    FingerprintParts {
-        cipher_suites: suites,
-        extensions: extensions.concat(),
-        needs_padding: true,
     }
 }
 

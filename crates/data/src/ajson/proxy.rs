@@ -165,21 +165,9 @@ fn generic_security(fields: Fields<'_>, server: &str) -> Parsed<GenericSecurityL
 }
 
 fn fingerprint(fields: Fields<'_>) -> Parsed<TlsFingerprint> {
-    let fingerprint = fields
+    Ok(fields
         .enumeration("fingerprint", TlsFingerprint::from_import_value)?
-        .unwrap_or(TlsFingerprint::DEFAULT);
-    match fingerprint {
-        TlsFingerprint::Chrome155
-        | TlsFingerprint::Chrome133
-        | TlsFingerprint::Chrome120
-        | TlsFingerprint::Chrome106
-        | TlsFingerprint::Firefox148
-        | TlsFingerprint::Firefox120
-        | TlsFingerprint::Safari26
-        | TlsFingerprint::Edge106
-        | TlsFingerprint::Plain => Ok(fingerprint),
-        _ => Err(Invalid),
-    }
+        .unwrap_or(TlsFingerprint::DEFAULT))
 }
 
 fn parse_tls(fields: Fields<'_>, server: &str) -> Parsed<TlsConfiguration> {

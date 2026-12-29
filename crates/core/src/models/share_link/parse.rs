@@ -150,10 +150,9 @@ impl<'a> Query<'a> {
         let (ech_config, ech_enabled) = ech_settings(self.get("ech"));
         let mut tls = TlsConfiguration {
             alpn: (!alpn.is_empty()).then_some(alpn),
-            fingerprint: TlsFingerprint::from_link_value(self.get("fp")),
             ech_config,
             ech_enabled,
-            ..TlsConfiguration::new(server_name)
+            ..TlsConfiguration::new(server_name, TlsFingerprint::from_link_value(self.get("fp")))
         };
         if vless {
             tls.allow_insecure = matches!(self.get("allowInsecure"), Some("true" | "1"));

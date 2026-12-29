@@ -261,11 +261,13 @@ fn download_tls(settings: &Value, fallback: &str) -> TlsConfiguration {
         .filter(|s| !s.is_empty())
         .map(String::from);
     TlsConfiguration {
-        fingerprint: TlsFingerprint::from_link_value(settings["fingerprint"].as_str()),
         alpn: (!alpn.is_empty()).then_some(alpn),
         ech_enabled: ech_config.is_some(),
         ech_config,
-        ..TlsConfiguration::new(server_name)
+        ..TlsConfiguration::new(
+            server_name,
+            TlsFingerprint::from_link_value(settings["fingerprint"].as_str()),
+        )
     }
 }
 

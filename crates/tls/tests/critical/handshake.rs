@@ -23,23 +23,14 @@ fn name(version: TlsVersion) -> &'static str {
     }
 }
 
-fn served(fingerprint: TlsFingerprint, version: TlsVersion) -> bool {
-    match fingerprint {
-        TlsFingerprint::Random | TlsFingerprint::Browser360 => false,
-        TlsFingerprint::Android11 => version == TlsVersion::Tls12,
-        _ => true,
-    }
+fn client_hellos() -> impl Iterator<Item = TlsFingerprint> {
+    TlsFingerprint::ALL
+        .into_iter()
+        .chain([TlsFingerprint::Plain])
 }
 
 fn group(fingerprint: TlsFingerprint, version: TlsVersion) -> u16 {
-    let hybrid = matches!(
-        fingerprint,
-        TlsFingerprint::Chrome155
-            | TlsFingerprint::Chrome133
-            | TlsFingerprint::Firefox148
-            | TlsFingerprint::Safari26
-    );
-    if hybrid && version == TlsVersion::Tls13 {
+    if fingerprint != TlsFingerprint::Plain && version == TlsVersion::Tls13 {
         GROUP_X25519_MLKEM768
     } else {
         GROUP_X25519
@@ -51,11 +42,8 @@ async fn every_fingerprint_completes_the_handshake() {
     let Some(testbed) = support::testbed() else {
         return;
     };
-    for fingerprint in TlsFingerprint::ALL {
+    for fingerprint in client_hellos() {
         for (listener, version) in VERSIONS {
-            if !served(fingerprint, version) {
-                continue;
-            }
             let case = format!("{} on TLS {}", fingerprint.raw(), name(version));
             let mut configuration = configuration(testbed, Identity::P256);
             configuration.fingerprint = fingerprint;
@@ -84,10 +72,7 @@ async fn hello_retry_request_is_answered() {
     let Some(testbed) = support::testbed() else {
         return;
     };
-    for fingerprint in TlsFingerprint::ALL {
-        if !served(fingerprint, TlsVersion::Tls13) {
-            continue;
-        }
+    for fingerprint in client_hellos() {
         let case = fingerprint.raw();
         let mut configuration = configuration(testbed, Identity::P256);
         configuration.fingerprint = fingerprint;

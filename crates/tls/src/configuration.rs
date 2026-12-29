@@ -4,62 +4,28 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 pub enum TlsFingerprint {
     Chrome155,
     Chrome133,
-    Chrome120,
-    Chrome106,
     Firefox148,
-    Firefox120,
     Safari26,
-    Safari16,
-    Edge106,
-    Edge85,
-    Ios14,
-    Android11,
-    Qq11,
-    Browser360,
     Plain,
-    Random,
 }
 
 impl TlsFingerprint {
     pub const DEFAULT: Self = Self::Chrome155;
 
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 4] = [
         Self::Chrome155,
         Self::Chrome133,
-        Self::Chrome120,
-        Self::Chrome106,
         Self::Firefox148,
-        Self::Firefox120,
         Self::Safari26,
-        Self::Safari16,
-        Self::Edge106,
-        Self::Edge85,
-        Self::Ios14,
-        Self::Android11,
-        Self::Qq11,
-        Self::Browser360,
-        Self::Plain,
-        Self::Random,
     ];
 
     pub const fn raw(self) -> &'static str {
         match self {
             Self::Chrome155 => "chrome_155",
             Self::Chrome133 => "chrome_133",
-            Self::Chrome120 => "chrome_120",
-            Self::Chrome106 => "chrome_106",
             Self::Firefox148 => "firefox_148",
-            Self::Firefox120 => "firefox_120",
             Self::Safari26 => "safari_26",
-            Self::Safari16 => "safari_16",
-            Self::Edge106 => "edge_106",
-            Self::Edge85 => "edge_85",
-            Self::Ios14 => "ios_14",
-            Self::Android11 => "android_11",
-            Self::Qq11 => "qq_11",
-            Self::Browser360 => "360_7",
             Self::Plain => "plain",
-            Self::Random => "random",
         }
     }
 
@@ -67,33 +33,14 @@ impl TlsFingerprint {
         match self {
             Self::Chrome155 => "Chrome 155",
             Self::Chrome133 => "Chrome 133",
-            Self::Chrome120 => "Chrome 120",
-            Self::Chrome106 => "Chrome 106",
             Self::Firefox148 => "Firefox 148",
-            Self::Firefox120 => "Firefox 120",
             Self::Safari26 => "Safari 26.3",
-            Self::Safari16 => "Safari 16",
-            Self::Edge106 => "Edge 106",
-            Self::Edge85 => "Edge 85",
-            Self::Ios14 => "iOS 14",
-            Self::Android11 => "Android 11",
-            Self::Qq11 => "QQ 11",
-            Self::Browser360 => "360 Browser",
             Self::Plain => "Plain",
-            Self::Random => "Random",
         }
     }
 
-    pub const fn without_post_quantum(self) -> Self {
-        match self {
-            Self::Chrome155 | Self::Chrome133 | Self::Safari26 => Self::Chrome120,
-            Self::Firefox148 => Self::Firefox120,
-            other => other,
-        }
-    }
-
-    pub fn offers_post_quantum_key_share(self) -> bool {
-        self.without_post_quantum() != self
+    pub const fn sends_hybrid_key_share(self) -> bool {
+        !matches!(self, Self::Plain)
     }
 
     pub fn from_import_value(value: &str) -> Option<Self> {
@@ -104,34 +51,19 @@ impl TlsFingerprint {
             return Some(found);
         }
         match value.to_lowercase().as_str() {
-            "chrome" => Some(Self::Chrome155),
-            "firefox" => Some(Self::Firefox148),
-            "safari" => Some(Self::Safari26),
-            "edge" => Some(Self::Edge106),
+            "chrome" | "chrome_120" | "chrome_106" => Some(Self::Chrome155),
+            "firefox" | "firefox_120" => Some(Self::Firefox148),
+            "safari" | "ios" => Some(Self::Safari26),
+            "edge" | "edge_106" => Some(Self::Chrome155),
+            "plain" => Some(Self::DEFAULT),
             _ => None,
         }
     }
 
     pub fn from_link_value(value: Option<&str>) -> Self {
-        match value {
-            None | Some("") => Self::Plain,
-            Some(value) => Self::from_import_value(value).unwrap_or(Self::DEFAULT),
-        }
-    }
-
-    pub fn from_stored_value(value: &str) -> Self {
-        if value == "non_browser" {
-            return Self::Plain;
-        }
-        Self::from_import_value(value).unwrap_or(Self::DEFAULT)
-    }
-
-    pub const fn is_concrete(self) -> bool {
-        self.is_offered() && !matches!(self, Self::Random | Self::Plain)
-    }
-
-    pub const fn is_offered(self) -> bool {
-        !matches!(self, Self::Android11 | Self::Qq11 | Self::Browser360)
+        value
+            .and_then(Self::from_import_value)
+            .unwrap_or(Self::DEFAULT)
     }
 }
 
@@ -143,7 +75,7 @@ impl Serialize for TlsFingerprint {
 
 impl<'de> Deserialize<'de> for TlsFingerprint {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        String::deserialize(deserializer).map(|value| Self::from_stored_value(&value))
+        String::deserialize(deserializer).map(|value| Self::from_link_value(Some(&value)))
     }
 }
 
@@ -251,7 +183,7 @@ struct StoredTlsConfiguration {
     alpn: Option<Vec<String>>,
     #[serde(default, rename = "insecureSkipVerify", alias = "allowInsecure")]
     allow_insecure: bool,
-    #[serde(default = "chrome_120")]
+    #[serde(default = "default_fingerprint")]
     fingerprint: TlsFingerprint,
     #[serde(default)]
     min_version: Option<TlsVersion>,
@@ -263,8 +195,8 @@ struct StoredTlsConfiguration {
     ech_enabled: Option<bool>,
 }
 
-fn chrome_120() -> TlsFingerprint {
-    TlsFingerprint::Chrome120
+fn default_fingerprint() -> TlsFingerprint {
+    TlsFingerprint::DEFAULT
 }
 
 impl From<StoredTlsConfiguration> for TlsConfiguration {
@@ -283,12 +215,12 @@ impl From<StoredTlsConfiguration> for TlsConfiguration {
 }
 
 impl TlsConfiguration {
-    pub fn new(server_name: impl Into<String>) -> Self {
+    pub fn new(server_name: impl Into<String>, fingerprint: TlsFingerprint) -> Self {
         Self {
             server_name: server_name.into(),
             alpn: None,
             allow_insecure: false,
-            fingerprint: TlsFingerprint::Chrome120,
+            fingerprint,
             min_version: None,
             max_version: None,
             ech_config: None,

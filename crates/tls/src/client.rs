@@ -7,8 +7,7 @@ use boring::mlkem::{Algorithm, MlKemPrivateKey};
 use bytes::{Bytes, BytesMut};
 
 use crate::client_hello_builder::{
-    build_raw_client_hello, clamp_supported_versions_to_tls12, resolve_fingerprint,
-    wrap_in_tls_record,
+    build_raw_client_hello, clamp_supported_versions_to_tls12, wrap_in_tls_record,
 };
 use crate::client_hello_retry::RetryAnswer;
 use crate::ech;
@@ -173,12 +172,8 @@ impl<E: TlsEnvironment> TlsClient<E> {
         };
         let key_pair = x25519::generate_key_pair();
         let client_random: [u8; 32] = random::array();
-        let fingerprint = resolve_fingerprint(
-            self.configuration.fingerprint,
-            &client_random,
-            customization.is_some(),
-        );
-        let hybrid = if ech_config_list.is_none() && fingerprint.offers_post_quantum_key_share() {
+        let fingerprint = self.configuration.fingerprint;
+        let hybrid = if ech_config_list.is_none() && fingerprint.sends_hybrid_key_share() {
             Some(
                 MlKemPrivateKey::generate(Algorithm::MlKem768)
                     .map_err(|_| handshake_failed("ML-KEM-768 key generation failed"))?,
@@ -218,8 +213,10 @@ impl<E: TlsEnvironment> TlsClient<E> {
                     &self.configuration.server_name,
                     &key_pair.public_key,
                     Some(&alpn),
-                    hybrid.is_none(),
-                    hybrid.as_ref().map(|(public, _)| public.as_bytes()),
+                    hybrid
+                        .as_ref()
+                        .map(|(public, _)| public.as_bytes())
+                        .unwrap_or_default(),
                 );
                 if customization.is_none()
                     && self

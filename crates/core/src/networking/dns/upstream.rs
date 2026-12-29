@@ -11,7 +11,7 @@ use super::{
     normalized_host, parse_response,
 };
 use crate::crypto::random;
-use crate::models::TlsConfiguration;
+use crate::models::{TlsConfiguration, TlsFingerprint};
 use crate::networking::protocols::http2;
 use crate::networking::protocols::tls::{TlsClient, TlsRecordConnection};
 use crate::networking::transport::{
@@ -221,7 +221,7 @@ async fn tls(
     if port == 0 || (host.parse::<IpAddr>().is_err() && normalized_host(host).is_none()) {
         return Err(failed(host, "invalid TLS resolver"));
     }
-    let mut settings = TlsConfiguration::new(host);
+    let mut settings = TlsConfiguration::new(host, TlsFingerprint::Plain);
     settings.alpn = Some(vec![alpn.into()]);
     let client = TlsClient::new(settings, dialer.clone());
     let resolved;

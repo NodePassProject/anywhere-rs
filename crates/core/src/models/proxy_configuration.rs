@@ -3,7 +3,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
 use super::timestamp::Timestamp;
-use super::transport_configurations::{TlsConfiguration, TlsVersion};
+use super::transport_configurations::{TlsConfiguration, TlsFingerprint, TlsVersion};
 use crate::networking::protocols::anytls::AnyTlsConfiguration;
 use crate::networking::protocols::hysteria::HysteriaConfiguration;
 use crate::networking::protocols::nowhere::{
@@ -447,7 +447,7 @@ impl ProxyConfiguration {
                 alpn: Some(vec![APPLICATION_PROTOCOL.into()]),
                 min_version: Some(TlsVersion::Tls13),
                 max_version: Some(TlsVersion::Tls13),
-                ..TlsConfiguration::new(self.server_address.clone())
+                ..TlsConfiguration::new(self.server_address.clone(), TlsFingerprint::DEFAULT)
             }),
             Outbound::Trojan(configuration) => configuration.security_layer.clone(),
             Outbound::AnyTls(configuration) => configuration.security_layer.clone(),
